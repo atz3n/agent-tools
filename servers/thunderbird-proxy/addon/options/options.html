@@ -28,7 +28,7 @@
   <label for="responseSecret">Response secret (proxy &rarr; add-on)</label>
   <input id="responseSecret" type="password" />
   <label for="commandTimeoutSec">Command timeout (seconds)</label>
-  <input id="commandTimeoutSec" type="number" min="5" max="600" step="1" placeholder="60" />
+  <input id="commandTimeoutSec" type="number" min="5" max="60" step="1" placeholder="60" />
   <p class="hint">
     The add-on token is the <code>THUNDERBIRD_ADDON_TOKEN</code> of the
     proxy's <code>secrets/</code> file; the response secret is its
@@ -39,9 +39,12 @@
   <p class="hint">
     Hard deadline for a single Thunderbird operation — a wedged call (e.g. a
     rename stuck on a server prompt) is reported as failed after this long
-    instead of blocking the bridge. Gmail IMAP moves take ~20-30 s, so stay
-    above your slowest operation; keep it below the proxy's COMMAND_TIMEOUT
-    (default 75 s). Blank uses 60 s.
+    instead of blocking the bridge. Gmail IMAP moves take ~20-60 s, so stay
+    above your slowest operation. The ceiling is 60 s on purpose: it keeps the
+    deadline below the proxy's <code>COMMAND_TIMEOUT</code> (default 75 s), so
+    the add-on always reports a failure before the proxy gives up on the
+    request. A longer deadline only moves the timeout to the proxy — raise
+    <code>COMMAND_TIMEOUT</code> first if you truly need more. Blank uses 60 s.
   </p>
   <div>
     <button id="save">Save</button>

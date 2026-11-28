@@ -10,11 +10,12 @@ const DEFAULTS = { proxyUrl: "http://127.0.0.1:8090", token: "", responseSecret:
 // A Thunderbird API call can hang forever (e.g. a rename onto a conflicting
 // name parks on a prompt) — report the command as failed instead of letting
 // one wedged call silence the whole bridge. The budget is configurable on
-// the options page (Gmail IMAP moves measure ~20-30 s, so the default of
-// 60 s clears them) and must stay under the proxy's COMMAND_TIMEOUT
-// (default 75 s) so the add-on reports first and the late result never
-// lands on a cleared bridge.
-const TIMEOUT_LIMITS = { min: 5, max: 600, fallback: 60 };
+// the options page and capped at 60 s, below the proxy's COMMAND_TIMEOUT
+// default (75 s), so the add-on always reports first and a late result never
+// lands on a cleared bridge. Gmail IMAP moves measure ~20-60 s, which the
+// default of 60 s clears; a longer deadline would only move the timeout to
+// the proxy, so raising the ceiling means raising COMMAND_TIMEOUT with it.
+const TIMEOUT_LIMITS = { min: 5, max: 60, fallback: 60 };
 
 function commandDeadlineMs() {
   const raw = Number(settings.commandTimeoutSec);
