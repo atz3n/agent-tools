@@ -235,6 +235,12 @@ class TestBodyValidation(unittest.TestCase):
         params, error = whitelist.validate_update_body(b'{"moveTo": "  "}')
         self.assertIsNone(params)
         self.assertIn("moveTo must be a non-empty folder id string", error)
+        params, error = whitelist.validate_update_body(b'{"junk": true, "moveTo": "acc1/INBOX"}')
+        self.assertIsNone(params)
+        self.assertIn("moveTo cannot be combined with junk", error)
+        params, error = whitelist.validate_update_body(b'{"junk": false, "moveTo": "acc1/INBOX"}')
+        self.assertIsNone(params)
+        self.assertIn("moveTo cannot be combined with junk", error)
 
     def test_folder_create_body_parent_variants(self) -> None:
         params, error = whitelist.validate_folder_create_body(b'{"name": "Newsletter", "parentFolderId": "acc1"}')

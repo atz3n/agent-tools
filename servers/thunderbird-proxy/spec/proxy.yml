@@ -32,11 +32,7 @@ paths:
           description: connected flag, lastSeen epoch, queued commands, add-on info
   /accounts:
     get:
-      summary: List mail accounts (command accounts.list)
-      parameters:
-        - name: includeSubFolders
-          in: query
-          schema: { type: boolean }
+      summary: List mail accounts (command accounts.list) — folder trees are fetched with GET /folders?account=<id>
       responses:
         "200": { description: "{ accounts: [...] }" }
         "502": { description: add-on reported a failure }
@@ -320,12 +316,14 @@ paths:
             schema:
               type: object
               minProperties: 1
+              not:
+                required: [junk, moveTo]
               properties:
                 read: { type: boolean }
                 starred: { type: boolean }
                 tags: { type: array, items: { type: string } }
-                moveTo: { type: string, description: target folder id (moves the message) — must be non-empty }
-                junk: { type: boolean, description: mark as (un)junk — true additionally moves the message to the account's junk folder when one resolves }
+                moveTo: { type: string, description: target folder id (moves the message) — must be non-empty; cannot be combined with junk }
+                junk: { type: boolean, description: mark as (un)junk — true additionally moves the message to the account's junk folder when one resolves; cannot be combined with moveTo }
       responses:
         "200": { description: '{ updated: true } — with junk also { movedToJunk: "<folderId>" | false }' }
         "400": { description: invalid body }

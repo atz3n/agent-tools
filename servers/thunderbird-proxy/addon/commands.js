@@ -5,12 +5,11 @@
 
 const ProxyCommands = {
   handlers: {
-    async "accounts.list"(params) {
-      // Query params arrive as strings — an explicit true (JSON boolean or
-      // the string "true") is the only thing that includes sub-folders;
-      // Boolean("false") would have been true.
-      const withSubFolders = params.includeSubFolders === true || params.includeSubFolders === "true";
-      const accounts = await browser.accounts.list(withSubFolders);
+    async "accounts.list"() {
+      // Folder discovery goes through GET /folders?account=<id>.
+      // accounts.list(true) no longer returns sub-folders on the tested
+      // baseline (TB 161), so the proxy does not expose that parameter.
+      const accounts = await browser.accounts.list();
       return { accounts: accounts.map(slimAccount) };
     },
 
@@ -272,10 +271,8 @@ const ProxyCommands = {
 function slimAccount(account) {
   return {
     id: account.id,
-    key: account.key,
     name: account.name,
     type: account.type,
-    subFolders: account.subFolders ? account.subFolders.map(slimFolder) : undefined,
   };
 }
 

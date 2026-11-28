@@ -136,7 +136,7 @@ re-fetch them after a Thunderbird restart.
 | Method | Path | Command | Notes |
 |--------|------|---------|-------|
 | GET | `/status` | — | proxy-local: `connected`, `lastSeen`, `queued`, add-on info |
-| GET | `/accounts` | `accounts.list` | `?includeSubFolders=` |
+| GET | `/accounts` | `accounts.list` | list accounts (id, name, type); use `GET /folders?account=<id>` for folder trees |
 | GET | `/identities` | `identities.list` | `?account=<accountId>` (optional) — the ids for `identityId` when sending |
 | GET | `/folders` | `folders.list` | `?account=<accountId>` (required) |
 | POST | `/folders` | `folders.create` | `{"name":"Newsletter","parentFolderId":"<id>"}` — or `"account"`+`"folder"` (parent name/path); the two locators are mutually exclusive (`400` if both given) |
@@ -151,11 +151,15 @@ re-fetch them after a Thunderbird restart.
 | POST | `/mail/move` | `messages.move` | `{"ids":[...],"to":"<folderId>"}` — batch move (≤500 ids), one Thunderbird call for the whole selection. Moved messages get **new ids** in the destination folder — re-list before reusing them |
 | POST | `/mail/mark` | `messages.mark` | `{"ids":[...],"read"?:bool,"starred"?:bool}` — batch read/star via Thunderbird's set-level folder operations (through the bundled `mailBulk` experiment API): one call per folder holding messages, never one per message. No folder needed: ids resolve session-wide, each carrying its own folder. If any id is unknown (ids are per-session), nothing is marked and the error names the id. Tags stay per-message |
 | POST | `/mail/trash` | `messages.trash` | `{"ids":[...]}` — batch move to Trash; if any id is already in Trash, nothing is moved and the error names the id (a second delete would purge it) |
-| PATCH | `/mail/{id}` | `message.update` | subset of `{"read":bool,"starred":bool,"tags":[...],"moveTo":"folderId","junk":bool}` — `junk:true` marks as junk **and** moves to the account's Junk folder (like the UI's junk button; mark-only if no junk folder resolves, `movedToJunk` says) |
+| PATCH | `/mail/{id}` | `message.update` | subset of `{"read":bool,"starred":bool,"tags":[...],"moveTo":"folderId","junk":bool}` — `junk:true` marks as junk **and** moves to the account's Junk folder (like the UI's junk button; mark-only if no junk folder resolves, `movedToJunk` says); `junk` and `moveTo` are mutually exclusive (`400` — junk's own move would override `moveTo`) |
 | DELETE | `/mail/{id}` | `message.delete` | moves the message to the account's **Trash** — the proxy never deletes mail permanently (deleting a message that already sits in Trash is refused with `502`) |
 
 `HEAD` is supported on every GET path. Folder ids in paths must be
-percent-encoded (they contain `/`, `:` and sometimes `[ ]`). Status codes: `400` invalid body
+percent-encoded (they contain `/`, `:` and sometimes `[ ]`). Where a `folder`
+name is accepted, it must match the folder's exact **name** or exact **path**
+— the two can differ: some providers name the junk folder `Spam` while its
+path is `/Junk`, so `folder=Junk` finds nothing but `folder=Spam` and
+`folder=/Junk` both hit. Status codes: `400` invalid body
 (the error names the field), `401` bad token, `403` recipient outside
 `ALLOWED_SENDERS`, `404`/`405` whitelist, `502` the add-on reported a
 failure, `504` Thunderbird not connected or command timed out.

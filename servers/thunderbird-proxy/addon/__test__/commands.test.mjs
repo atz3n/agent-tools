@@ -58,14 +58,11 @@ test("account and identity ids are passed through verbatim (Thunderbird's are st
   assert.equal(seen[4], undefined);
 });
 
-test("accounts.list parses includeSubFolders as a boolean, not string-truthiness", async () => {
+test("accounts.list calls browser.accounts.list with no argument", async () => {
   const calls = [];
-  const commands = load({ accounts: { list: async (deep) => { calls.push(deep); return []; } } });
-  await commands.run("accounts.list", { includeSubFolders: "false" });
-  await commands.run("accounts.list", { includeSubFolders: "true" });
-  await commands.run("accounts.list", { includeSubFolders: true });
+  const commands = load({ accounts: { list: async (...args) => { calls.push(args); return []; } } });
   await commands.run("accounts.list", {});
-  assert.deepEqual(calls, [false, true, true, false]);
+  assert.deepEqual(calls, [[]]);
 });
 
 test("message.send omits empty cc/bcc arrays (only non-empty recipients are sent)", async () => {

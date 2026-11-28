@@ -56,7 +56,7 @@ def _endpoint(
 
 ENDPOINTS: tuple[Endpoint, ...] = (
     _endpoint("GET", r"^/status$", None),
-    _endpoint("GET", r"^/accounts$", "accounts.list", query=("includeSubFolders",)),
+    _endpoint("GET", r"^/accounts$", "accounts.list"),
     _endpoint("GET", r"^/identities$", "identities.list", query=("account",)),
     _endpoint("GET", r"^/folders$", "folders.list", query=("account",)),
     _endpoint("POST", r"^/folders$", "folders.create"),
@@ -205,7 +205,7 @@ UPDATE_KEYS = frozenset({"read", "starred", "tags", "moveTo", "junk"})
 
 
 def validate_update_body(body: bytes) -> tuple[dict[str, Any] | None, str]:
-    """Parse a message.update PATCH body: subset of read/starred/tags/moveTo."""
+    """Parse a message.update PATCH body: subset of read/starred/tags/moveTo/junk."""
     try:
         payload = json.loads(body)
     except ValueError:
@@ -219,6 +219,11 @@ def validate_update_body(body: bytes) -> tuple[dict[str, Any] | None, str]:
         return None, "moveTo must be a non-empty folder id string"
     if "junk" in payload and not isinstance(payload["junk"], bool):
         return None, "junk must be a boolean"
+    if "junk" in payload and "moveTo" in payload:
+        # The add-on's junk handling moves the message to the account's Junk
+        # folder itself; a moveTo in the same request would be silently
+        # overridden — refuse instead of pretending both happened.
+        return None, "moveTo cannot be combined with junk — junk moves the message to the account's Junk folder"
     params, error = _flag_params(payload)
     if params is None:
         return None, error

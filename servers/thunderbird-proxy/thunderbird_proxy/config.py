@@ -34,7 +34,8 @@ THUNDERBIRD_ADDON_TOKEN = os.environ.get("THUNDERBIRD_ADDON_TOKEN", "").strip()
 THUNDERBIRD_ADDON_SECRET = os.environ.get("THUNDERBIRD_ADDON_SECRET", "").strip()
 
 # How long an agent request waits for the add-on to execute its command.
-# Must exceed the add-on's COMMAND_DEADLINE_MS (60s) so the add-on reports a
+# Must exceed the add-on's command deadline (commandTimeoutSec, capped at 60s)
+# so the add-on reports a
 # timeout first; moves/marks on rate-limited IMAP providers can run ~20-60s.
 COMMAND_TIMEOUT = int(os.environ.get("COMMAND_TIMEOUT") or "75")
 

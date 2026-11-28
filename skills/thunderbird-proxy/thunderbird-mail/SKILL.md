@@ -77,6 +77,7 @@ curl -s -H "$AUTH" -X PATCH "$PROXY/mail/<messageId>" \
 # Mark as spam — marks junk and moves the message to the account's Junk
 # folder (on providers that classify by folder, this is what trains the spam
 # filter); the response's movedToJunk says where it went (false = marked only).
+# junk and moveTo are mutually exclusive (400) — junk moves the message itself.
 curl -s -H "$AUTH" -X PATCH "$PROXY/mail/<messageId>" \
   -H "Content-Type: application/json" -d '{"junk": true}'
 
@@ -101,8 +102,10 @@ curl -s -H "$AUTH" -X POST "$PROXY/mail/mark" \
 curl -s -H "$AUTH" -X POST "$PROXY/mail/trash" \
   -H "Content-Type: application/json" -d '{"ids":[15,16]}'
 
-# Mark the whole folder read in one call (the native set-level folder
-# operation — the same Thunderbird call /mail/mark reaches for a selection)
+# Mark the whole folder read in one call (browser.folders.markAsRead).
+# This is the native whole-folder operation, distinct from POST /mail/mark,
+# which uses the bundled mailBulk experiment API to flag a selection of ids
+# folder-by-folder.
 curl -s -H "$AUTH" -X POST "$PROXY/folders/mark-read" \
   -H "Content-Type: application/json" -d '{"folderId":"<folderId>"}'
 
