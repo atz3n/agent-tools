@@ -97,8 +97,8 @@ The add-on source is in [`addon/`](addon/).
    from `secrets/thunderbird-addon-token.txt` and the **response secret**
    from `secrets/thunderbird-addon-secret.txt`. The **command timeout**
    (default 60 s) is the add-on-side hard deadline for one Thunderbird
-   operation — raise it if a slow provider (Gmail IMAP moves run ~20-60 s)
-   trips it. Its ceiling is 60 s on purpose, so the deadline always stays
+   operation — raise it if a slow provider (moves on rate-limited IMAP
+   providers run ~20-60 s) trips it. Its ceiling is 60 s on purpose, so the deadline always stays
    below the proxy's `COMMAND_TIMEOUT` (75 s default) — see Configuration.
    The toolbar badge shows `on` when the bridge is connected.
 
@@ -207,7 +207,7 @@ curl -s -H "$AUTH" -X DELETE localhost:8090/folders/<folderId>
 | `THUNDERBIRD_PROXY_TOKEN` | — **required** | agent-face secret; startup exits without it |
 | `THUNDERBIRD_ADDON_TOKEN` | — **required** | add-on-face secret (separate so a leak on one face cannot use the other) |
 | `THUNDERBIRD_ADDON_SECRET` | — **required** | HMAC key for signing add-on-face responses (`X-Proxy-Proof`) |
-| `COMMAND_TIMEOUT` | `75` | seconds an agent request waits for the add-on — must stay above the add-on's command deadline (options page, default 60 s, capped at 60 s so it cannot outrun this default): set lower and the proxy 504s first, and the add-on's late result then arrives for an id the bridge no longer knows (`/addon/result` answers 404). Sized for Gmail, where a single IMAP move measured ~21 s |
+| `COMMAND_TIMEOUT` | `75` | seconds an agent request waits for the add-on — must stay above the add-on's command deadline (options page, default 60 s, capped at 60 s so it cannot outrun this default): set lower and the proxy 504s first, and the add-on's late result then arrives for an id the bridge no longer knows (`/addon/result` answers 404). Sized for rate-limited IMAP providers, where a single move measured ~21 s |
 | `ALLOWED_SENDERS` | *(any)* | comma-separated recipient allowlist for send/draft |
 
 The three secrets live in `secrets/*.txt` (gitignored) and are loaded by
@@ -278,16 +278,16 @@ from the xpi it writes to `dist/`.
 
 - **Deleting folders on IMAP accounts is broken upstream in current
   Thunderbird** ([bug 2013929](https://bugzilla.mozilla.org/show_bug.cgi?id=2013929)):
-  the proxy reports a clean `502`, and on Gmail the folder is often moved to
-  Trash server-side even though Thunderbird reports failure. Deletion works
-  on Local Folders; the empty-folder guard always runs first, so nothing
+  the proxy reports a clean `502`, and on some providers the folder is often
+  moved to Trash server-side even though Thunderbird reports failure. Deletion
+  works on Local Folders; the empty-folder guard always runs first, so nothing
   with mail in it (or in its sub-folders) is ever removed.
 - A folder rename can hang inside Thunderbird on server-side name conflicts
-  (observed with Gmail). The add-on pre-checks sibling collisions and aborts
-  any command that exceeds its deadline (options page, default and maximum
-  60 s), so the bridge survives — the agent gets a timeout error instead of a
-  silent wedge. The abort does not release the
-  wedge itself: the parked Thunderbird prompt survives it, so further folder
+  (observed with providers that rename on the server). The add-on pre-checks
+  sibling collisions and aborts any command that exceeds its deadline (options
+  page, default and maximum 60 s), so the bridge survives — the agent gets a
+  timeout error instead of a silent wedge. The abort does not release the wedge
+  itself: the parked Thunderbird prompt survives it, so further folder
   commands keep timing out (and the proxy keeps 504/502-ing them) until the
   user dismisses the prompt in Thunderbird. Keep `COMMAND_TIMEOUT` above the
   add-on deadline — below it the proxy times out first and the add-on's late
@@ -295,9 +295,9 @@ from the xpi it writes to `dist/`.
 - **Moves re-key message ids and can outlive their timeout.** Session
   message ids are per-folder: after a move the message has a new id in the
   destination folder, so agents must re-list before touching a message they
-  just moved. And Gmail moves are slow (~20-60 s, worse under throttling):
-  a `504` from the proxy does not mean the move failed — the server-side
-  move often still completes after the timeout. Re-list both folders before
+  just moved. And moves on rate-limited providers are slow (~20-60 s, worse
+  under throttling): a `504` from the proxy does not mean the move failed — the
+  server-side move often still completes after the timeout. Re-list both folders before
   retrying rather than blind-retrying the move.
 - One add-on instance: a second `hello` (e.g. Thunderbird on two machines
   against one proxy) replaces the first.

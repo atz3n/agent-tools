@@ -450,7 +450,7 @@ test("messages.trash refuses the whole batch if any message is already in the Tr
     messages: {
       get: async (id) =>
         id === 8
-          ? { id, folder: { id: "acc1/[Gmail]/Bin", specialUse: ["trash"] } }
+          ? { id, folder: { id: "acc1/[System]/Trash", specialUse: ["trash"] } }
           : { id, folder: { id: "acc1/INBOX", specialUse: ["inbox"] } },
       delete: async () => { deleted = true; },
     },
@@ -475,7 +475,7 @@ test("message.delete refuses a message already in the Trash (would purge it)", a
   let called = false;
   const commands = load({
     messages: {
-      get: async () => ({ id: 7, folder: { id: "acc1/[Gmail]/Bin", specialUse: ["trash"] } }),
+      get: async () => ({ id: 7, folder: { id: "acc1/[System]/Trash", specialUse: ["trash"] } }),
       delete: async () => { called = true; },
     },
   });

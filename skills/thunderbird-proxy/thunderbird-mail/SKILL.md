@@ -75,8 +75,8 @@ curl -s -H "$AUTH" -X PATCH "$PROXY/mail/<messageId>" \
 # also: {"starred": true}, {"tags": ["work"]}, {"moveTo": "<folderId>"}
 
 # Mark as spam — marks junk and moves the message to the account's Junk
-# folder (what trains Gmail's spam filter); the response's movedToJunk
-# says where it went (false = marked only).
+# folder (on providers that classify by folder, this is what trains the spam
+# filter); the response's movedToJunk says where it went (false = marked only).
 curl -s -H "$AUTH" -X PATCH "$PROXY/mail/<messageId>" \
   -H "Content-Type: application/json" -d '{"junk": true}'
 
@@ -116,8 +116,8 @@ whole-folder `mark-read`. Tags are the one flag without a bulk path —
 per-message PATCH only; if you must tag many, loop and tell the user it
 will be slow. Message ids do not survive a move: the message gets a new id
 in the destination folder — re-list before any follow-up operation on
-messages you just moved. Gmail IMAP operations are slow (~20-60 s for a
-move); expect moves to take seconds, not milliseconds. A `504` timeout on
+messages you just moved. Moves on rate-limited IMAP providers are slow (~20-60 s);
+expect them to take seconds, not milliseconds. A `504` timeout on
 a move does **not** mean it failed — the server-side move often still
 completes after the proxy gave up. Never blind-retry a timed-out move:
 re-list the source and destination folders first and act on what you find.
@@ -151,8 +151,8 @@ contain `/`.
 
 **Known limitation:** deleting folders on IMAP accounts currently fails
 inside Thunderbird itself (upstream bug 2013929) — the proxy reports a clean
-`502` and nothing is lost (Gmail may even have moved the folder to Trash
-server-side). Deletion works on Local Folders. Do not retry an IMAP folder
+`502` and nothing is lost (the provider may even have moved the folder to
+Trash server-side). Deletion works on Local Folders. Do not retry an IMAP folder
 delete; report it to the user instead.
 
 ## Send and Draft

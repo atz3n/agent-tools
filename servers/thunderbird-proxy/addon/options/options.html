@@ -39,7 +39,8 @@
   <p class="hint">
     Hard deadline for a single Thunderbird operation — a wedged call (e.g. a
     rename stuck on a server prompt) is reported as failed after this long
-    instead of blocking the bridge. Gmail IMAP moves take ~20-60 s, so stay
+    instead of blocking the bridge. IMAP moves take ~20-60 s on rate-limited
+    providers, so stay
     above your slowest operation. The ceiling is 60 s on purpose: it keeps the
     deadline below the proxy's <code>COMMAND_TIMEOUT</code> (default 75 s), so
     the add-on always reports a failure before the proxy gives up on the

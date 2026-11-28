@@ -12,7 +12,8 @@ const DEFAULTS = { proxyUrl: "http://127.0.0.1:8090", token: "", responseSecret:
 // one wedged call silence the whole bridge. The budget is configurable on
 // the options page and capped at 60 s, below the proxy's COMMAND_TIMEOUT
 // default (75 s), so the add-on always reports first and a late result never
-// lands on a cleared bridge. Gmail IMAP moves measure ~20-60 s, which the
+// lands on a cleared bridge. IMAP moves measure ~20-60 s on rate-limited
+// providers, which the
 // default of 60 s clears; a longer deadline would only move the timeout to
 // the proxy, so raising the ceiling means raising COMMAND_TIMEOUT with it.
 const TIMEOUT_LIMITS = { min: 5, max: 60, fallback: 60 };

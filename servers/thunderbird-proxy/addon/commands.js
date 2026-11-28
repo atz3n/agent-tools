@@ -187,7 +187,7 @@ const ProxyCommands = {
         return { updated: true };
       }
       // Junk mirrors the UI's junk button: mark the message, then move it
-      // to the account's junk folder — on Gmail-style providers the move
+      // to the account's junk folder — on providers that classify by folder, the move
       // is what trains the spam filter. Mark-only when no junk folder can
       // be resolved; the response says which happened.
       await browser.messages.update(id, { ...properties, junk: Boolean(params.junk) });
@@ -404,8 +404,8 @@ async function resolveFolderId(params) {
   }
   if (!params.account) return params.folder; // raw folder id in `folder`
   const folders = await browser.folders.query({ accountId: params.account });
-  // Exact name/path wins; otherwise the first case-insensitive hit — Gmail
-  // displays "Inbox" while its IMAP path reads "/INBOX", and callers guess.
+  // Exact name/path wins; otherwise the first case-insensitive hit — a provider
+  // may display "Inbox" while its folder path reads "/INBOX", and callers guess.
   const wanted = String(params.folder).toLowerCase();
   const match =
     folders.find((f) => f.name === params.folder || f.path === params.folder) ||
