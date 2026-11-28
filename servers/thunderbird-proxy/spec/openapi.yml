@@ -14,8 +14,11 @@ info:
     return 404; a whitelisted path with the wrong method returns 405; the
     error body is always {"error": "..."}. When Thunderbird is not connected
     or a command times out, 504 is returned; an add-on-side failure returns
-    502. OPTIONS requests carrying an Origin from a moz-extension:// add-on
-    are answered with 204 and CORS headers (preflight support).
+    502. Every operation on both faces returns 401 with the same error body
+    when the bearer token is missing or wrong (THUNDERBIRD_PROXY_TOKEN on the
+    agent face, THUNDERBIRD_ADDON_TOKEN under /addon/*). OPTIONS requests
+    carrying an Origin from a moz-extension:// add-on are answered with 204
+    and CORS headers (preflight support).
 servers:
   - url: http://localhost:8090
 security:
@@ -392,9 +395,9 @@ components:
       required: true
       schema: { type: string }
       description: >
-        Opaque Thunderbird message id (numeric for current Thunderbird
-        builds — the add-on converts it with Number()). Valid only for the
-        current Thunderbird session — re-fetch ids after a Thunderbird
+        Numeric Thunderbird message id — the path accepts digits only, and the
+        add-on hands the number to Thunderbird as its message key. Valid only
+        for the current Thunderbird session — re-fetch ids after a Thunderbird
         restart.
     FolderId:
       name: folderId

@@ -17,10 +17,9 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, unquote
 
-# Message ids are opaque Thunderbird strings (base64-ish). They may contain
-# '/' when raw, so callers must percent-encode; the pattern accepts literal
-# id-safe characters plus %XX escapes, and the value is unquoted after
-# matching — routing never sees a decoded '/'.
+# Message ids are the numeric session keys Thunderbird hands out (the add-on
+# converts them with Number()), so digits only — a route accepting arbitrary
+# text would shadow the literal /mail/* paths.
 _MESSAGE_ID = r"\d+"
 
 # Thunderbird folder ids commonly contain '/' (IMAP ids look like
