@@ -51,7 +51,9 @@ curl -s -H "$AUTH" "$PROXY/folders?account=<accountId>"       # folders of one a
 ## List, Read, Search
 
 ```bash
-# Newest 10 of a folder (by id, or by account + folder name)
+# Newest 10 of a folder (by id, or by account + folder — the folder must match
+# the folder's exact name or exact path; they can differ, e.g. a folder named
+# "Spam" whose path is "/Junk")
 curl -s -H "$AUTH" "$PROXY/mail/list?folderId=<folderId>&limit=10"
 curl -s -H "$AUTH" "$PROXY/mail/list?account=<accountId>&folder=Inbox&limit=10"
 
