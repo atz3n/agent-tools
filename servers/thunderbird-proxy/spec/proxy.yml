@@ -159,7 +159,8 @@ paths:
         - { name: folder, in: query, schema: { type: string } }
       responses:
         "200": { description: "{ messages: [...] } — up to 500 results" }
-        "502": { description: no search criteria given, or add-on-side failure }
+        "400": { description: no search criteria given (at least one filter is required) }
+        "502": { description: add-on-side failure }
         "504": { $ref: "#/components/responses/Disconnected" }
   /mail/send:
     post:

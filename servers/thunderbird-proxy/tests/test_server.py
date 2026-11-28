@@ -92,6 +92,15 @@ class TestWhitelist(unittest.TestCase):
         assert matched is not None
         self.assertEqual(matched[1], {"unread": "true", "to": "a@b.c", "subject": "hi"})
 
+    def test_search_requires_a_filter(self) -> None:
+        params, error = whitelist.validate_search_params({"subject": "hi"})
+        self.assertEqual((params, error), ({"subject": "hi"}, ""))
+        _, error = whitelist.validate_search_params({"account": "account1", "folder": "INBOX"})
+        self.assertEqual(error, "")
+        params, error = whitelist.validate_search_params({})
+        self.assertIsNone(params)
+        self.assertIn("at least one of", error)
+
     def test_unknown_paths_never_match(self) -> None:
         paths = ("/", "/mail", "/mail/forward/xyz", "/admin", "/addon/poll", "/mail/list/extra")
         paths += ("/folders/acc1/News",)  # raw '/' in a folder id is not routable
@@ -832,6 +841,15 @@ class TestHTTPServer(unittest.TestCase):
         self.assertEqual(status, 400)
         assert body is not None
         self.assertIn("ids", body["error"])
+
+    def test_search_without_filter_400(self) -> None:
+        # The README promises 400 for validation errors — the proxy checks the
+        # filter requirement itself instead of letting the add-on's throw
+        # surface as 502.
+        status, body = self._request("GET", "/mail/search")
+        self.assertEqual(status, 400)
+        assert body is not None
+        self.assertIn("at least one of", body["error"])
 
     def test_mail_mark_roundtrip(self) -> None:
         self._start_addon(lambda c: {"ok": True, "data": {"updated": 2}})

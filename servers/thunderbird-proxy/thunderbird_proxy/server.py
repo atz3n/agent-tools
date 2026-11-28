@@ -148,6 +148,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             if blocked:
                 self._reject(403, f"recipient not allowed: {blocked}", method)
                 return
+        elif endpoint.command == "messages.search":
+            _, error = whitelist.validate_search_params(params)
+            if error:
+                self._reject(400, error, method)
+                return
         elif endpoint.command == "message.update":
             update_params, error = whitelist.validate_update_body(payload)
             if update_params is None:

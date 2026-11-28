@@ -417,6 +417,19 @@ def validate_mark_body(body: bytes) -> tuple[dict[str, Any] | None, str]:
     return {"ids": ids, **params}, ""
 
 
+def validate_search_params(params: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
+    """Gate a messages.search query: at least one filter is required.
+
+    Without one the add-on would query the whole database, and the README
+    promises 400 (not the add-on's 502) for validation errors — so the proxy
+    checks it before dispatch.
+    """
+    filters = ("subject", "body", "author", "to", "unread", "folderId", "account", "folder")
+    if not any(key in params for key in filters):
+        return None, f"at least one of {', '.join(filters)} is required"
+    return params, ""
+
+
 def extract_recipients(params: dict[str, Any]) -> list[str]:
     """All recipient addresses of a send/draft command, lowercased."""
     recipients: list[str] = []
