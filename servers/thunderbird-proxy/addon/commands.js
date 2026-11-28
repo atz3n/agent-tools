@@ -296,7 +296,7 @@ function inTrash(folder) {
 async function assertTrashSafe(header) {
   let folder = header.folder || null;
   if (!trashDeterminable(folder) && header.folderId) {
-    const resolved = await browser.folders.query({ id: header.folderId });
+    const resolved = await browser.folders.query({ folderId: header.folderId });
     if (resolved.length) folder = resolved[0];
   }
   if (trashDeterminable(folder) && inTrash(folder)) {

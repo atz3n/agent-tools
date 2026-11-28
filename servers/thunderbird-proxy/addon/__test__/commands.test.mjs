@@ -14,6 +14,19 @@ function load(stub) {
   return runInContext("ProxyCommands", context);
 }
 
+// folders.query stub that only accepts the documented filter keys and matches
+// on them — an unknown key throws the way Thunderbird throws.
+const QUERY_KEYS = ["accountId", "folderId", "folderName", "folderPath", "hasMessages", "specialUseFolders"];
+function strictFolderQuery(all) {
+  return async (filter = {}) => {
+    const invalid = Object.keys(filter).filter((key) => !QUERY_KEYS.includes(key));
+    if (invalid.length) throw new Error(`An invalid '${invalid[0]}' property was supplied`);
+    if (filter.hasMessages) return all.filter((f) => f.hasMessages);
+    if (filter.folderId !== undefined) return all.filter((f) => f.id === filter.folderId);
+    return all;
+  };
+}
+
 test("accounts.list parses includeSubFolders as a boolean, not string-truthiness", async () => {
   const calls = [];
   const commands = load({ accounts: { list: async (deep) => { calls.push(deep); return []; } } });
@@ -398,7 +411,7 @@ test("message.delete fails closed when trash membership cannot be determined", a
       get: async () => ({ id: 7, folderId: "acc1/?" }), // header carries no folder info
       delete: async () => { called = true; },
     },
-    folders: { query: async () => [] }, // resolution finds nothing either
+    folders: { query: strictFolderQuery([]) }, // resolution finds nothing either
   });
   await assert.rejects(() => commands.run("message.delete", { message_id: "7" }), /cannot tell whether the message is in the Trash/);
   assert.equal(called, false);
@@ -406,13 +419,23 @@ test("message.delete fails closed when trash membership cannot be determined", a
 
 test("message.delete resolves a bare header folder via folders.query before deleting", async () => {
   let called = false;
+  const seen = [];
   const commands = load({
     messages: {
       get: async () => ({ id: 7, folder: { id: "acc1/Trash" }, folderId: "acc1/Trash" }), // header folder has no specialUse yet
       delete: async () => { called = true; },
     },
-    folders: { query: async () => [{ id: "acc1/Trash", specialUse: ["trash"] }] },
+    // folders.query's filter is keyed 'folderId'; the stub refuses anything
+    // else, because a key Thunderbird does not define fails the lookup and
+    // would leave every delete failing closed on a folder it never read.
+    folders: {
+      query: async (filter) => {
+        seen.push(filter);
+        return strictFolderQuery([{ id: "acc1/Trash", specialUse: ["trash"] }])(filter);
+      },
+    },
   });
   await assert.rejects(() => commands.run("message.delete", { message_id: "7" }), /permanently/);
   assert.equal(called, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)), [{ folderId: "acc1/Trash" }]);
 });
