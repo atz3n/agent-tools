@@ -34,7 +34,11 @@ The proxy therefore has two faces:
 
 - Thunderbird **153 or newer** on the machine running the proxy (the
   `messages.sendMessage` / `messages.saveMessage` APIs used here were added
-  in 153; older releases need the superseded `mailTasks` API family).
+  in 153; older releases need the superseded `mailTasks` API family). Sending
+  has a fallback: where `messages.sendMessage` is unavailable (it is gated by
+  the `messages.send` permission, which some builds' validators refuse), the
+  add-on sends through a compose window instead — the window flashes open and
+  closes itself once the message is away.
 - The proxy in Docker (like the other servers) — the add-on connects to the
   published loopback port `127.0.0.1:8090`.
 
@@ -120,6 +124,15 @@ The add-on source is in [`addon/`](addon/).
   bridge versions did not declare. Rebuild the xpi
   (`./scripts/build-addon.sh`) and reinstall it — a reload of an old build is
   not enough.
+- **`browser.messages.sendMessage is not a function`** on `POST /mail/send` —
+  the same silent-stripping symptom: `messages.sendMessage` is gated by the
+  **`messages.send`** permission (`compose`/`compose.send` do not unlock it).
+  Since 1.4.4 the manifest declares `messages.send` and the add-on also falls
+  back to the compose-window send (`compose.beginNew` + `compose.sendMessage`)
+  whenever the function is missing, so sending works either way. If the
+  *whole add-on* fails to install after a rebuild, the running Thunderbird
+  rejects the `messages.send` permission string — drop that one line from
+  `addon/manifest.json`, rebuild, and rely on the fallback.
 - **"proxy response signature invalid" in the add-on console** — the
   service answering the port did not sign its responses with your
   `THUNDERBIRD_ADDON_SECRET`. Either the secret differs between options

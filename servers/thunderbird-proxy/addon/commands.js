@@ -165,8 +165,20 @@ const ProxyCommands = {
     },
 
     async "message.send"(params) {
-      const result = await browser.messages.sendMessage(buildOutgoing(params), { mode: "sendNow" });
-      return { sent: true, message: slimMessage(firstMessage(result)) };
+      if (typeof browser.messages.sendMessage === "function") {
+        const result = await browser.messages.sendMessage(buildOutgoing(params), { mode: "sendNow" });
+        return { sent: true, message: slimMessage(firstMessage(result)) };
+      }
+      // messages.sendMessage is gated by the "messages.send" permission
+      // (upstream schemas/messages.json) and is silently stripped without it.
+      // Older builds' manifest validators refused that permission string, so
+      // when the function is missing send through a compose window instead —
+      // compose.beginNew/compose.sendMessage are gated by the always-declared
+      // compose + compose.send (the window flashes open and closes itself
+      // once the message is away).
+      const tab = await browser.compose.beginNew(undefined, buildComposeDetails(params));
+      await browser.compose.sendMessage(tab.id, { mode: "sendNow" });
+      return { sent: true, message: {} };
     },
 
     async "message.draft"(params) {
@@ -367,6 +379,14 @@ function buildOutgoing(params) {
     details.plainTextBody = params.plainTextBody ?? params.body;
     details.isPlainText = true;
   }
+  return details;
+}
+
+function buildComposeDetails(params) {
+  const details = copyRecipients({ subject: params.subject, identityId: params.identityId }, params);
+  // Docs describe body as { format, plainText, html } — the runtime schema
+  // demands a plain string, so give it exactly that.
+  details.body = String(params.plainTextBody ?? params.body ?? "");
   return details;
 }
 

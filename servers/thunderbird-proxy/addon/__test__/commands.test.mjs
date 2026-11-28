@@ -78,6 +78,29 @@ test("message.send omits empty cc/bcc arrays (only non-empty recipients are sent
   assert.deepEqual(sent[1].cc, ["c@d.e"]);
 });
 
+test("message.send falls back to the compose window when messages.sendMessage is stripped", async () => {
+  // TB gates messages.sendMessage behind the "messages.send" permission and
+  // silently strips it without one — the send must still work via
+  // compose.beginNew + compose.sendMessage (gated by compose + compose.send).
+  const sent = [];
+  const commands = load({
+    messages: {},
+    compose: {
+      beginNew: async (mode, details) => { sent.push(details); return { id: 7 }; },
+      sendMessage: async (tabId, options) => { sent.push({ tabId, options }); },
+    },
+  });
+  const result = await commands.run("message.send", { to: ["a@b.c"], cc: [], subject: "s", body: "t", identityId: "id3" });
+  assert.deepEqual(sent[0].to, ["a@b.c"]);
+  assert.equal("cc" in sent[0], false);
+  assert.equal(sent[0].body, "t");
+  assert.equal(sent[0].identityId, "id3");
+  assert.equal(sent[1].tabId, 7);
+  assert.equal(sent[1].options.mode, "sendNow");
+  assert.equal(result.sent, true);
+  assert.equal(Object.keys(result.message).length, 0);
+});
+
 test("message.draft omits empty cc/bcc arrays (saveMessage never sees cc: [])", async () => {
   let saved = null;
   const commands = load({
