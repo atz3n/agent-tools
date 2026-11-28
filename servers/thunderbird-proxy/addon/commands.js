@@ -289,6 +289,7 @@ function accountIdOf(folder) {
 // "id3" — what /accounts and /identities hand out), and its argument
 // validation is strict: a Number() here is answered "Expected string instead
 // of 4". Pass them through exactly as the caller wrote them.
+// Shapes and evidence: spec/thunderbird-api.md §1.
 
 function trashDeterminable(folder) {
   return Boolean(folder) && Array.isArray(folder.specialUse);
@@ -311,6 +312,8 @@ function inTrash(folder) {
 async function assertTrashSafe(header) {
   let folder = header.folder || null;
   if (!trashDeterminable(folder) && header.folderId) {
+    // 'folderId' is the documented filter key; no live path on TB 161 reaches
+    // this call, so the key is unconfirmed — spec/thunderbird-api.md §11.
     const resolved = await browser.folders.query({ folderId: header.folderId });
     if (resolved.length) folder = resolved[0];
   }
