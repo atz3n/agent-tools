@@ -91,7 +91,7 @@ agent-tools/
 │   │   ├── docker/            # Dockerfile + docker-compose.yml
 │   │   ├── scripts/           # build/run/pause/stop/lint/test/clean scripts + build-addon.sh (zips addon/ into dist/*.xpi, stdlib zipfile)
 │   │   ├── secrets/           # Mandatory secrets — agent token, add-on token, signing secret (gitignored)
-│   │   ├── spec/              # OpenAPI spec (openapi.yml) + thunderbird-api.md (this repo's record of the Thunderbird add-on APIs: observed shapes, verified vs assumed, open questions)
+│   │   ├── spec/              # OpenAPI spec (proxy.yml) + thunderbird-api.md (this repo's record of the Thunderbird add-on APIs: observed shapes, verified vs assumed, open questions)
 │   │   ├── tests/             # unittest test suite
 │   │   ├── pyproject.toml     # Python project config
 │   │   └── README.md          # Server-specific docs
