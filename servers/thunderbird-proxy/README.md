@@ -92,8 +92,9 @@ The add-on source is in [`addon/`](addon/).
    from `secrets/thunderbird-addon-secret.txt`. The **command timeout**
    (default 60 s) is the add-on-side hard deadline for one Thunderbird
    operation — raise it if a slow provider (Gmail IMAP moves run ~20-60 s)
-   trips it, but keep it below the proxy's `COMMAND_TIMEOUT`. The toolbar
-   badge shows `on` when the bridge is connected.
+   trips it. Its ceiling is 60 s on purpose, so the deadline always stays
+   below the proxy's `COMMAND_TIMEOUT` (75 s default) — see Configuration.
+   The toolbar badge shows `on` when the bridge is connected.
 
 ### Troubleshooting
 
@@ -133,7 +134,7 @@ re-fetch them after a Thunderbird restart.
 | GET | `/identities` | `identities.list` | `?account=<accountId>` (optional) — the ids for `identityId` when sending |
 | GET | `/folders` | `folders.list` | `?account=<accountId>` (required) |
 | POST | `/folders` | `folders.create` | `{"name":"Newsletter","parentFolderId":"<id>"}` — or `"account"`+`"folder"` (parent name/path); the two locators are mutually exclusive (`400` if both given) |
-| POST | `/folders/mark-read` | `folders.markRead` | `{"folderId":"<id>"}` (or `"account"`+`"folder"`) — marks the **whole folder** read; the only bulk flag Thunderbird exposes to add-ons |
+| POST | `/folders/mark-read` | `folders.markRead` | `{"folderId":"<id>"}` (or `"account"`+`"folder"`) — marks the **whole folder** read; the only native set-level flag Thunderbird exposes, a selection of ids has none (`POST /mail/mark`) |
 | PATCH | `/folders/{folderId}` | `folders.update` | `{"name":"<new name>"}` (rename — ids are path-derived, so the id **changes**; the response carries the new one) |
 | DELETE | `/folders/{folderId}` | `folders.delete` | **only empty folders** — a folder that still holds messages, or whose sub-folders do, gets `502 folder is not empty` |
 | GET | `/mail/list` | `messages.list` | `?folderId=` or `?account=&folder=`; `?limit=` (≤200), `?offset=`; newest first |
@@ -200,7 +201,7 @@ curl -s -H "$AUTH" -X DELETE localhost:8090/folders/<folderId>
 | `THUNDERBIRD_PROXY_TOKEN` | — **required** | agent-face secret; startup exits without it |
 | `THUNDERBIRD_ADDON_TOKEN` | — **required** | add-on-face secret (separate so a leak on one face cannot use the other) |
 | `THUNDERBIRD_ADDON_SECRET` | — **required** | HMAC key for signing add-on-face responses (`X-Proxy-Proof`) |
-| `COMMAND_TIMEOUT` | `75` | seconds an agent request waits for the add-on — must stay above the add-on's command deadline (options page, default 60 s): set lower and the proxy 504s first, and the add-on's late result then arrives for an id the bridge no longer knows (`/addon/result` answers 404). Sized for Gmail, where a single IMAP move measured ~21 s |
+| `COMMAND_TIMEOUT` | `75` | seconds an agent request waits for the add-on — must stay above the add-on's command deadline (options page, default 60 s, capped at 60 s so it cannot outrun this default): set lower and the proxy 504s first, and the add-on's late result then arrives for an id the bridge no longer knows (`/addon/result` answers 404). Sized for Gmail, where a single IMAP move measured ~21 s |
 | `ALLOWED_SENDERS` | *(any)* | comma-separated recipient allowlist for send/draft |
 
 The three secrets live in `secrets/*.txt` (gitignored) and are loaded by
@@ -244,7 +245,9 @@ from the xpi it writes to `dist/`.
   queue; no message content touches disk.
 - The add-on executes only the closed command set with checked parameters.
 - **Experiment API for bulk flags**: the WebExtension API has no set-level
-  flag update, so bulk read/star is the one operation that runs outside it.
+  flag update for a *selection* of messages (whole-folder `folders.markAsRead`
+  is the only native exception), so bulk read/star is the one operation that
+  runs outside it.
   It lives in a dedicated `mailBulk` experiment API (`bulk/`) whose parent
   script has the chrome-side access the sandboxed background page lacks; it
   calls exactly two folder methods
@@ -275,9 +278,9 @@ from the xpi it writes to `dist/`.
   with mail in it (or in its sub-folders) is ever removed.
 - A folder rename can hang inside Thunderbird on server-side name conflicts
   (observed with Gmail). The add-on pre-checks sibling collisions and aborts
-  any command that exceeds its deadline (options page, default 60 s), so
-  the bridge survives — the agent gets a
-  timeout error instead of a silent wedge. The abort does not release the
+  any command that exceeds its deadline (options page, default and maximum
+  60 s), so the bridge survives — the agent gets a timeout error instead of a
+  silent wedge. The abort does not release the
   wedge itself: the parked Thunderbird prompt survives it, so further folder
   commands keep timing out (and the proxy keeps 504/502-ing them) until the
   user dismisses the prompt in Thunderbird. Keep `COMMAND_TIMEOUT` above the

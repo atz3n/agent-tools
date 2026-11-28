@@ -305,9 +305,9 @@ def _message_ids(payload: dict[str, Any]) -> tuple[list[str] | None, str]:
 
     The listing hands ids out as numbers, agents copy them either way; the
     add-on converts them with Number(). Only Thunderbird's native batch
-    APIs (messages.move, messages.delete) back the batch endpoints — a
-    batched flags update would just hide N sequential IMAP commands behind
-    one request and hit the same server-side rate limits.
+    APIs (browser.messages.move, browser.messages.delete) back the batch
+    endpoints — a batched flags update would just hide N sequential IMAP
+    commands behind one request and hit the same server-side rate limits.
     """
     ids = payload.get("ids")
     if (

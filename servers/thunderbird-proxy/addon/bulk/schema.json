@@ -1,7 +1,7 @@
 [
   {
     "namespace": "mailBulk",
-    "description": "Set-level message flagging - the bridge's single privileged operation, because the WebExtension API has no bulk flag update.",
+    "description": "Set-level message flagging - the bridge's single privileged operation, because the WebExtension API has no flag update for a selection of messages (whole-folder folders.markAsRead is the only native exception).",
     "functions": [
       {
         "name": "markMessages",

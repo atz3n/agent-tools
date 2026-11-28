@@ -58,8 +58,9 @@ const ProxyCommands = {
     },
 
     async "folders.markRead"(params) {
-      // Whole-folder mark-as-read — the one bulk flag the WebExtension API
-      // itself exposes; partial selections go through messages.mark.
+      // Whole-folder mark-as-read — the one native set-level flag Thunderbird
+      // exposes to add-ons; a selection of ids has none, so those go through
+      // messages.mark.
       const folderId = await resolveFolderId(params);
       await browser.folders.markAsRead(folderId);
       return { markedRead: true, folderId };
@@ -213,10 +214,11 @@ const ProxyCommands = {
     },
 
     async "messages.mark"(params) {
-      // Bulk read/starred. The WebExtension API has no set-level update, so
-      // the bundled mailBulk experiment API does it with the folder methods
-      // Thunderbird's own UI uses: one set-level call per folder holding the
-      // messages, never one call per message. Message ids resolve through the
+      // Bulk read/starred. The WebExtension API has no set-level update for a
+      // selection of messages, so the bundled mailBulk experiment API does it
+      // with the folder methods Thunderbird's own UI uses: one set-level call
+      // per folder holding the messages, never one call per message. Message
+      // ids resolve through the
       // extension's own message manager — the same lookup
       // browser.messages.update does — so no folder is needed.
       const details = { messageIds: params.ids.map(messageKey) };

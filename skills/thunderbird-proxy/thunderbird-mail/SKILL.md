@@ -101,8 +101,8 @@ curl -s -H "$AUTH" -X POST "$PROXY/mail/mark" \
 curl -s -H "$AUTH" -X POST "$PROXY/mail/trash" \
   -H "Content-Type: application/json" -d '{"ids":[15,16]}'
 
-# Mark the whole folder read in one call (set-level Thunderbird operation —
-# same native path as the bulk flag above, but scoped to the entire folder)
+# Mark the whole folder read in one call (the native set-level folder
+# operation — the same Thunderbird call /mail/mark reaches for a selection)
 curl -s -H "$AUTH" -X POST "$PROXY/folders/mark-read" \
   -H "Content-Type: application/json" -d '{"folderId":"<folderId>"}'
 
