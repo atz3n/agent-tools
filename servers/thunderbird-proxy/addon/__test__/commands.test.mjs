@@ -209,17 +209,16 @@ test("folders.update refuses a rename onto an existing sibling (would hang Thund
   assert.deepEqual(JSON.parse(JSON.stringify(seen)), [{}]);
 });
 
-// Stub that answers query filters faithfully — the guard's safety depends on
-// querying {hasMessages:true}, so the tests pin that contract (item 7).
+// Stub that answers query filters faithfully — the guards' safety depends on
+// the filters they pass, so the tests pin that contract: an unrecognized
+// filter key is reported exactly as Thunderbird reports one.
 function folderStub(all) {
   const seen = [];
   return {
     seen,
     query: async (filter) => {
       seen.push(filter ?? {});
-      if (filter && filter.hasMessages) return all.filter((f) => f.hasMessages);
-      if (filter && filter.id !== undefined) return all.filter((f) => f.id === filter.id);
-      return all;
+      return strictFolderQuery(all)(filter ?? {});
     },
   };
 }
