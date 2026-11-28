@@ -209,6 +209,55 @@ test("folders.update refuses a rename onto an existing sibling (would hang Thund
   assert.deepEqual(JSON.parse(JSON.stringify(seen)), [{}]);
 });
 
+test("folders.update detects a collision between top-level folders whose path has no delimiter", async () => {
+  // Local Folders paths read "News", not "/News". Deriving the parent by
+  // slicing at the last '/' gave "New" here, so the probe matched nothing and
+  // the rename went through to Thunderbird's possibly-hanging conflict prompt.
+  let renamed = false;
+  const commands = load({
+    folders: {
+      query: async () => [
+        { id: "Local Folders/News", accountId: "Local Folders", name: "News", path: "News" },
+        { id: "Local Folders/Archive", accountId: "Local Folders", name: "Archive", path: "Archive" },
+      ],
+      rename: async () => { renamed = true; },
+    },
+  });
+  await assert.rejects(
+    () => commands.run("folders.update", { folder_id: "Local Folders/News", name: "Archive" }),
+    /already exists/,
+  );
+  assert.equal(renamed, false);
+});
+
+test("folders.update still renames a nested folder when the sibling name is only free in its own folder", async () => {
+  const calls = [];
+  const commands = load({
+    folders: {
+      query: async () => [
+        { id: "Local Folders/News", accountId: "Local Folders", name: "News", path: "News" },
+        { id: "Local Folders/Archive", accountId: "Local Folders", name: "Archive", path: "Archive" },
+        { id: "Local Folders/News/Old", accountId: "Local Folders", name: "Old", path: "News/Old" },
+      ],
+      rename: async (id, name) => { calls.push([id, name]); return { id, name }; },
+    },
+  });
+  await commands.run("folders.update", { folder_id: "Local Folders/News/Old", name: "Archive" });
+  assert.deepEqual(calls, [["Local Folders/News/Old", "Archive"]]); // News/Archive is free
+});
+
+test("folders.update refuses to guess where a folder lives when its path does not end with its name", async () => {
+  let renamed = false;
+  const commands = load({
+    folders: {
+      query: async () => [{ id: "acc1/News", accountId: "acc1", name: "News", path: "/Somewhere/Else" }],
+      rename: async () => { renamed = true; },
+    },
+  });
+  await assert.rejects(() => commands.run("folders.update", { folder_id: "acc1/News", name: "X" }), /refusing to rename/);
+  assert.equal(renamed, false);
+});
+
 // Stub that answers query filters faithfully — the guards' safety depends on
 // the filters they pass, so the tests pin that contract: an unrecognized
 // filter key is reported exactly as Thunderbird reports one.

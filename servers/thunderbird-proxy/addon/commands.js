@@ -37,8 +37,16 @@ const ProxyCommands = {
       const all = await browser.folders.query({});
       const target = all.find((f) => f.id === params.folder_id);
       if (!target || !target.path) throw new Error(`folder not found: ${params.folder_id}`);
-      const parentPath = target.path.slice(0, target.path.lastIndexOf("/"));
-      const wanted = `${parentPath}/${params.name}`.toLowerCase();
+      // The parent is the target's own path minus its own name. Slicing at the
+      // last '/' instead would drop a character of the name wherever a path
+      // carries no delimiter — top-level folders on Local Folders read "News",
+      // IMAP ones "/News" — and the probe would then match nothing at all.
+      const ownName = String(target.name ?? "");
+      if (!ownName || !target.path.endsWith(ownName)) {
+        throw new Error(`cannot tell where '${params.folder_id}' lives — refusing to rename`);
+      }
+      const parentPrefix = target.path.slice(0, -ownName.length);
+      const wanted = `${parentPrefix}${params.name}`.toLowerCase();
       const clash = all.some(
         (f) => f.id !== target.id && accountIdOf(f) === accountIdOf(target) && String(f.path ?? "").toLowerCase() === wanted
       );
