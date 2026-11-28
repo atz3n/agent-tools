@@ -159,7 +159,7 @@ AUTH="Authorization: Bearer $TOKEN"
 
 curl -s -H "$AUTH" localhost:8090/status
 curl -s -H "$AUTH" localhost:8090/accounts
-curl -s -H "$AUTH" "localhost:8090/mail/list?account=acc1&folder=Inbox&limit=5"
+curl -s -H "$AUTH" "localhost:8090/mail/list?account=account4&folder=Inbox&limit=5"
 curl -s -H "$AUTH" localhost:8090/mail/<messageId>
 curl -s -H "$AUTH" -X POST localhost:8090/mail/send \
   -H "Content-Type: application/json" \

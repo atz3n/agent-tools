@@ -35,6 +35,29 @@ test("the dispatcher handles exactly the proxy's closed command set", async () =
   assert.deepEqual(handlers, expected);
 });
 
+test("account and identity ids are passed through verbatim (Thunderbird's are strings)", async () => {
+  // Live on TB 161: /accounts hands out "account4", /identities "id3", and
+  // folders.query rejects a number with "Expected string instead of 4" — a
+  // Number() conversion here would break the locators that actually work.
+  const seen = [];
+  const commands = load({
+    identities: { list: async (accountId) => { seen.push(accountId); return []; } },
+    folders: { query: async (filter) => { seen.push(filter.accountId); return []; } },
+    messages: {
+      query: async (query) => { seen.push(query.accountId); return { messages: [], id: null }; },
+      sendMessage: async (details) => { seen.push(details.identityId); return { messages: [] }; },
+    },
+  });
+  await commands.run("folders.list", { account: "account4" });
+  await commands.run("identities.list", { account: "account4" });
+  await commands.run("messages.search", { account: "account4", subject: "hi" });
+  await commands.run("message.send", { to: ["a@b.c"], subject: "s", body: "t", identityId: "id3" });
+  assert.deepEqual(seen, ["account4", "account4", "account4", "id3"]);
+  // No identity requested must mean no identityId sent at all.
+  await commands.run("message.send", { to: ["a@b.c"], subject: "s", body: "t" });
+  assert.equal(seen[4], undefined);
+});
+
 test("accounts.list parses includeSubFolders as a boolean, not string-truthiness", async () => {
   const calls = [];
   const commands = load({ accounts: { list: async (deep) => { calls.push(deep); return []; } } });

@@ -275,6 +275,11 @@ function accountIdOf(folder) {
   return folder.accountId;
 }
 
+// Account and identity ids are strings on current Thunderbird ("account4",
+// "id3" — what /accounts and /identities hand out), and its argument
+// validation is strict: a Number() here is answered "Expected string instead
+// of 4". Pass them through exactly as the caller wrote them.
+
 function trashDeterminable(folder) {
   return Boolean(folder) && Array.isArray(folder.specialUse);
 }
@@ -343,7 +348,8 @@ function messageKey(raw) {
 }
 
 function buildOutgoing(params) {
-  const details = copyRecipients({ subject: params.subject, identityId: params.identityId }, params);
+  const details = copyRecipients({ subject: params.subject }, params);
+  if (params.identityId) details.identityId = params.identityId;
   if (params.isPlainText === false) {
     details.body = params.body;
     details.isPlainText = false;
