@@ -85,8 +85,10 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     _endpoint("DELETE", rf"^/mail/(?P<message_id>{_MESSAGE_ID})$", "message.delete", path_params=("message_id",)),
 )
 
-# Closed command set — derived, so a command can never be whitelisted here and
-# missed by the add-on's dispatcher (or vice versa) without failing a test.
+# Closed command set — derived from the agent-face table, and pinned against
+# tests/command-set.json by both suites (test_server.py here, the node test for
+# the add-on dispatcher), so a command whitelisted on one side and missed on
+# the other fails a test instead of failing at runtime.
 COMMANDS: frozenset[str] = frozenset(e.command for e in ENDPOINTS if e.command)
 
 # Add-on face: exact (method, path) pairs, handled before the agent table.

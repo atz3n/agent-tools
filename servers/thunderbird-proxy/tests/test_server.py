@@ -27,6 +27,16 @@ TEST_TOKEN = "test-token"
 TEST_ADDON_TOKEN = "test-addon-token"
 TEST_ADDON_SECRET = "test-addon-secret"
 
+# The closed command set, shared with the add-on's node suite (see
+# addon/__test__/commands.test.mjs): the proxy table and the dispatcher are
+# only equal as long as both are pinned against this list.
+COMMAND_SET_PATH = os.path.join(os.path.dirname(__file__), "command-set.json")
+
+
+def command_set() -> set[str]:
+    with open(COMMAND_SET_PATH, encoding="utf-8") as fh:
+        return set(json.load(fh))
+
 
 class _LogCapture(logging.Handler):
     """Captures log records for testing."""
@@ -127,15 +137,7 @@ class TestWhitelist(unittest.TestCase):
         self.assertEqual(matched[1], {"folderId": "f1"})
 
     def test_command_set_is_closed(self) -> None:
-        self.assertEqual(
-            whitelist.COMMANDS,
-            {
-                "accounts.list", "identities.list", "folders.list", "folders.create", "folders.markRead",
-                "folders.update", "folders.delete", "messages.list", "messages.search", "messages.move",
-                "messages.mark", "messages.trash", "message.get", "message.send", "message.draft",
-                "message.update", "message.delete",
-            },
-        )
+        self.assertEqual(whitelist.COMMANDS, command_set())
 
     def test_addon_face_is_exactly_the_fixed_set(self) -> None:
         self.assertEqual(

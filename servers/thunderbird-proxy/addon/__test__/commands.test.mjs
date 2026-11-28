@@ -27,6 +27,14 @@ function strictFolderQuery(all) {
   };
 }
 
+test("the dispatcher handles exactly the proxy's closed command set", async () => {
+  // The same list tests/command-set.json pins against whitelist.COMMANDS — the
+  // two sides are only guaranteed equal while both are checked against it.
+  const handlers = Object.keys(load({}).handlers).sort();
+  const expected = JSON.parse(readFileSync(new URL("../../tests/command-set.json", import.meta.url), "utf8")).sort();
+  assert.deepEqual(handlers, expected);
+});
+
 test("accounts.list parses includeSubFolders as a boolean, not string-truthiness", async () => {
   const calls = [];
   const commands = load({ accounts: { list: async (deep) => { calls.push(deep); return []; } } });

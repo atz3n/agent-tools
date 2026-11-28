@@ -1,0 +1,19 @@
+[
+  "accounts.list",
+  "folders.create",
+  "folders.delete",
+  "folders.list",
+  "folders.markRead",
+  "folders.update",
+  "identities.list",
+  "message.delete",
+  "message.draft",
+  "message.get",
+  "message.send",
+  "message.update",
+  "messages.list",
+  "messages.mark",
+  "messages.move",
+  "messages.search",
+  "messages.trash"
+]
