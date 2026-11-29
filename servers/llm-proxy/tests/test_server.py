@@ -686,6 +686,55 @@ class TestProxyForwarding(unittest.TestCase):
         self.assertIn("502", lines[0])
         self.assertIn("connection refused", lines[0])
 
+    def test_upstream_closes_without_response_returns_502(self) -> None:
+        """An upstream that hangs up mid-request is a 502, not a client abort.
+
+        http.client raises RemoteDisconnected there, and it subclasses
+        ConnectionResetError — which the client-abort branch also catches, so
+        without the phase check the caller gets a bare closed connection.
+        """
+        self.conn.getresponse.side_effect = http.client.RemoteDisconnected("upstream closed")
+        capture = _LogCapture()
+        config.logger.addHandler(capture)
+        try:
+            handler = self._make_handler("/openrouter/api/v1/chat/completions", body=b"{}")
+            handler._proxy("POST")
+        finally:
+            config.logger.removeHandler(capture)
+        status, _, body = self._parse_response(self._output(handler))
+        self.assertEqual(status, 502)
+        self.assertIn(b"upstream request failed", body)
+        lines = [r.getMessage() for r in capture.records]
+        self.assertEqual(len(lines), 1, f"expected one log line, got: {lines}")
+        self.assertIn("502", lines[0])
+        self.assertNotIn("client-abort", lines[0])
+
+    def test_upstream_reset_before_response_returns_502(self) -> None:
+        """A plain connection reset before any response is also a 502."""
+        self.conn.getresponse.side_effect = ConnectionResetError("connection reset by peer")
+        handler = self._make_handler("/mlx-serve/v1/chat/completions", body=b"{}")
+        handler._proxy("POST")
+        status, _, body = self._parse_response(self._output(handler))
+        self.assertEqual(status, 502)
+        self.assertIn(b"upstream request failed", body)
+
+    def test_client_abort_after_headers_is_not_a_502(self) -> None:
+        """Once the response is committed, a reset is the client hanging up."""
+        self.resp.getheader.return_value = "text/event-stream"
+        self.resp.read.side_effect = ConnectionResetError("client gone")
+        capture = _LogCapture()
+        config.logger.addHandler(capture)
+        try:
+            handler = self._make_handler("/mlx-serve/v1/chat/completions", body=b"{}")
+            handler._proxy("POST")
+        finally:
+            config.logger.removeHandler(capture)
+        status, _, _ = self._parse_response(self._output(handler))
+        self.assertEqual(status, 200, "the upstream status must stay what was sent")
+        lines = [r.getMessage() for r in capture.records]
+        self.assertEqual(len(lines), 1, f"expected one log line, got: {lines}")
+        self.assertIn("client-abort", lines[0])
+
     def test_midstream_upstream_failure_logs_exactly_once(self) -> None:
         """7.2 — after the headers went out only the detail line remains."""
         self.resp.getheader.return_value = "text/event-stream"

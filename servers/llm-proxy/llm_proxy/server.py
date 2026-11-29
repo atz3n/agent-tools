@@ -179,9 +179,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             headers["authorization"] = auth
 
         headers_sent = False
+        upstream_answered = False
         try:
             conn.request(method, path, body=body or None, headers=headers)
             resp = conn.getresponse()
+            upstream_answered = True
 
             self.send_response(resp.status)
             for h, v in resp.getheaders():
@@ -203,8 +205,21 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             if model:
                 detail += f" model={model}"
             logger.info(detail)
-        except (BrokenPipeError, ConnectionResetError):
-            # Client hung up mid-stream — normal when a session is interrupted.
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            # Either side can reset the socket, and http.client reports an
+            # upstream that closes without answering as RemoteDisconnected —
+            # which *is* a ConnectionResetError. Before the upstream answers,
+            # that reset is the upstream's, and the caller is still owed the
+            # 502 (one log line, from _reject).
+            if not upstream_answered:
+                try:
+                    self._reject(502, "upstream request failed", method, detail=f" ({exc})")
+                except OSError:
+                    pass
+                return
+            # Headers already went out, so there is nothing left to send: a
+            # client that hung up mid-stream is normal when a session is
+            # interrupted.
             logger.info(f"{method} {self.path} client-abort from {self.client_address[0]}")
         except (http.client.HTTPException, socket.timeout, TimeoutError, OSError) as exc:
             # One log line per request: before the headers go out, _reject's
