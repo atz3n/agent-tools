@@ -65,6 +65,10 @@ All other endpoints return **404 Not Found**. If the proxy cannot reach GitHub (
 
 > **Note:** GitHub has no `DELETE` endpoint for issues — "deleting" an issue means closing it via `PATCH` with `{"state": "closed"}`. The same holds for pull requests: close via `PATCH state: closed`.
 
+> **Note:** `GET /repos/{owner}/{repo}/issues/{number}/assignees` is whitelisted but GitHub implements only `POST`/`DELETE` there — a GET is forwarded and comes back 404. To see who is assigned, read the `assignees` array on `GET /issues/{number}`. GitHub's "check assignee" route (`GET /repos/{owner}/{repo}/assignees/{assignee}`) is **not** on the whitelist.
+
+**Spec:** [`specs/proxy/openapi.yml`](specs/proxy/openapi.yml) is the machine-readable contract for the whitelisted surface above — paths, request bodies and the proxy's own 400/404/502 errors. Resource shapes are GitHub's, recorded in [`specs/github/openapi.yml`](specs/github/openapi.yml).
+
 ## Architecture
 
 ```

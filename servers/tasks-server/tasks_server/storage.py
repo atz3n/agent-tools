@@ -22,7 +22,7 @@ from . import config
 
 # ---------------------------------------------------------------------------
 # Status/priority vocabularies (single source of truth — kept in sync with
-# README, spec/openapi.yml and the web UI). The HTTP layer rejects unknown
+# README, specs/server/openapi.yml and the web UI). The HTTP layer rejects unknown
 # values; reads stay lenient (hand-edited files fall back via update_task).
 # ---------------------------------------------------------------------------
 

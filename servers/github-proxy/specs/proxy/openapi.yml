@@ -1,0 +1,1088 @@
+openapi: "3.0.3"
+info:
+  title: github-proxy
+  version: "0.1.0"
+  license:
+    name: MIT
+    url: https://spdx.org/licenses/MIT
+  description: >
+    Reverse proxy for the GitHub REST API, restricted to pull-request,
+    review and issue endpoints. The proxy injects the PAT from
+    `GITHUB_PERSONAL_ACCESS_TOKEN` as `Authorization: Bearer ...` — callers
+    need no credential of their own, and any `Authorization` header they send
+    is overridden. `User-Agent` defaults to `pr-proxy/1.0`; hop-by-hop headers
+    (`Connection`, `Keep-Alive`, `Transfer-Encoding`) are stripped and
+    duplicate `Accept` headers are merged.
+
+    Everything else is pass-through: paths, query strings, request bodies,
+    response statuses and response bodies reach `api.github.com` unchanged and
+    come back unchanged, so GitHub's own schemas, `Link` pagination headers and
+    error bodies (`{"message", "documentation_url", "errors[]"}`) apply
+    verbatim. This document describes the proxy's contract — which paths exist
+    and what the proxy itself does; the resource shapes are upstream's, recorded
+    in `specs/github/openapi.yml`.
+
+    Path matching ignores the query string. A path outside the whitelist
+    returns **404** `{"error": "endpoint not allowed"}` from the proxy itself
+    (never from GitHub); a malformed or negative `Content-Length` returns
+    **400**; an unreachable or timing-out GitHub returns **502**
+    `{"error": "upstream request failed"}`. The proxy forwards every method it
+    implements (GET, HEAD, POST, PATCH, PUT, DELETE) without enforcing
+    per-path methods — sending a method GitHub does not implement on a
+    whitelisted path yields GitHub's own 405/404. `OPTIONS` and `TRACE` are not
+    implemented and return 501 from the HTTP layer.
+
+    One alias is normalized before matching and forwarding:
+    `/pulls/{n}/requested-reviewers` is rewritten to GitHub's canonical
+    underscore route `/pulls/{n}/requested_reviewers`.
+
+    Success codes are GitHub's own. A few operations are documented twice —
+    GitHub's current pages answer `204 No Content` where the vendored
+    `specs/github/openapi.yml` still records `200` with a body (merge, review
+    creation, requested-reviewer removal, pending-review deletion, single-label
+    removal). Both are listed, because the proxy forwards whichever arrives.
+
+    Numeric path parameters must be digits (the whitelist matches `\d+`), which
+    is also what keeps GitHub's literal segments (`/pulls/comments`,
+    `/issues/comments`) distinct from the numeric routes they otherwise shadow
+    (`/pulls/{pull_number}`, `/issues/{issue_number}`).
+servers:
+  - url: http://localhost:8086
+    description: Local github-proxy (published on 127.0.0.1 by docker compose)
+
+# No client credential — the proxy injects the PAT into every upstream request.
+security: []
+
+paths:
+  /user:
+    get:
+      summary: Authenticated user
+      description: >
+        The owner behind the injected PAT — normally the first call, used to
+        resolve `{owner}` for repository paths.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/pulls:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+    get:
+      summary: List pull requests
+      parameters:
+        - name: state
+          in: query
+          schema: {type: string, enum: [open, closed, all]}
+        - name: head
+          in: query
+          schema: {type: string}
+        - name: base
+          in: query
+          schema: {type: string}
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Create a pull request
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePullRequest"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+
+  # GitHub implements GET and PATCH here and nothing else: there is no DELETE
+  # for pull requests, and no PUT either — closing is `PATCH {"state": "closed"}`.
+  # The proxy would forward such a request (it forwards every method it
+  # implements), but GitHub answers 404/405, so the operation is not documented.
+  /repos/{owner}/{repo}/pulls/{pull_number}:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    get:
+      summary: Get a pull request
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    patch:
+      summary: Update a pull request
+      description: >
+        GitHub has no DELETE for pull requests — closing one is
+        `PATCH {"state": "closed"}`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdatePullRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/commits:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    get:
+      summary: List commits on a pull request
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/files:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    get:
+      summary: List changed files of a pull request
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/merge:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    put:
+      summary: Merge a pull request
+      description: >
+        GitHub answers 204 on success (the vendored spec records 200); 405 when
+        unmergeable, 409 when the head sha moved. Both success codes are listed
+        because the proxy forwards whatever arrives.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MergePullRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "204":
+          $ref: "#/components/responses/NoContent"
+        "409":
+          $ref: "#/components/responses/GithubError"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/update-branch:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    put:
+      summary: Update the pull request branch with the base branch
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateBranch"
+      responses:
+        "202":
+          $ref: "#/components/responses/Accepted"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/requested_reviewers:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    get:
+      summary: List requested reviewers
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Request reviewers
+      description: GitHub's canonical route (underscore). The hyphenated alias below is normalized to it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestReviewers"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+    delete:
+      summary: Remove requested reviewers
+      description: GitHub answers 204 (200 with a body in the vendored spec) — both are forwarded as they arrive.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestReviewers"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "204":
+          $ref: "#/components/responses/NoContent"
+
+  # Alias path — rewritten to /requested_reviewers before the whitelist check
+  # and before forwarding, so both spellings are the same three operations.
+  /repos/{owner}/{repo}/pulls/{pull_number}/requested-reviewers:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    get:
+      summary: List requested reviewers (alias)
+      description: Alias of `GET /pulls/{pull_number}/requested_reviewers`.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Request reviewers (alias)
+      description: Alias of `POST /pulls/{pull_number}/requested_reviewers`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestReviewers"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+    delete:
+      summary: Remove requested reviewers (alias)
+      description: Alias of `DELETE /pulls/{pull_number}/requested_reviewers`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RequestReviewers"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "204":
+          $ref: "#/components/responses/NoContent"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/reviews:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    get:
+      summary: List reviews of a pull request
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Create a review
+      description: >
+        With `event` omitted the review is created as PENDING, so it can be
+        finished later through the `/reviews/{id}/events` route. GitHub answers
+        201 (the vendored spec records 200); both are forwarded as they arrive.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReview"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "201":
+          $ref: "#/components/responses/Created"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+      - $ref: "#/components/parameters/ReviewId"
+    get:
+      summary: Get a review
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    put:
+      summary: Update a pending review
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body:
+                  type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    delete:
+      summary: Delete a pending review
+      description: GitHub answers 204 (200 in the vendored spec) — both are forwarded as they arrive.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "204":
+          $ref: "#/components/responses/NoContent"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/comments:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+      - $ref: "#/components/parameters/ReviewId"
+    get:
+      summary: List review comments of one review
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/dismissals:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+      - $ref: "#/components/parameters/ReviewId"
+    put:
+      summary: Dismiss a review
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message:
+                  type: string
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/reviews/{review_id}/events:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+      - $ref: "#/components/parameters/ReviewId"
+    post:
+      summary: Submit a pending review
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SubmitReview"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/comments:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+    get:
+      summary: List review comments of a pull request
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Create a review comment on a diff line
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReviewComment"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+
+  /repos/{owner}/{repo}/pulls/comments:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+    get:
+      summary: List review comments repository-wide
+      parameters:
+        - name: pull_number
+          in: query
+          schema: {type: integer}
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # GitHub's get/update/delete route for review comments is comment-scoped;
+  # there is no /pulls/{n}/comments/{id}.
+  /repos/{owner}/{repo}/pulls/comments/{comment_id}:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/CommentId"
+    get:
+      summary: Get a review comment
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    patch:
+      summary: Update a review comment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateComment"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    delete:
+      summary: Delete a review comment
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+
+  /repos/{owner}/{repo}/pulls/{pull_number}/comments/{comment_id}/replies:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/PullNumber"
+      - $ref: "#/components/parameters/CommentId"
+    post:
+      summary: Reply to a review comment
+      description: POST only — GitHub implements no GET on `/replies`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateComment"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+
+  /repos/{owner}/{repo}/pulls/comments/{comment_id}/reactions:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/CommentId"
+    get:
+      summary: List reactions for a review comment
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Create a reaction for a review comment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReaction"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+
+  /repos/{owner}/{repo}/pulls/comments/{comment_id}/reactions/{reaction_id}:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/CommentId"
+      - name: reaction_id
+        in: path
+        required: true
+        schema: {type: integer, pattern: "^\\d+$"}
+    delete:
+      summary: Delete a reaction from a review comment
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+
+  /repos/{owner}/{repo}/commits/{commit_sha}/pulls:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - name: commit_sha
+        in: path
+        required: true
+        schema: {type: string}
+    get:
+      summary: List pull requests containing a commit
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/issues:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+    get:
+      summary: List issues
+      description: >
+        GitHub's issues listing also returns pull requests (each PR is an
+        issue); PR entries carry a `pull_request` key.
+      parameters:
+        - name: state
+          in: query
+          schema: {type: string, enum: [open, closed, all]}
+        - name: labels
+          in: query
+          schema: {type: string}
+          description: Comma-separated label names
+        - name: sort
+          in: query
+          schema: {type: string, enum: [created, updated, comments]}
+        - name: direction
+          in: query
+          schema: {type: string, enum: [asc, desc]}
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Create an issue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateIssue"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+
+  /repos/{owner}/{repo}/issues/{issue_number}:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/IssueNumber"
+    get:
+      summary: Get an issue
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    patch:
+      summary: Update an issue
+      description: >
+        GitHub has no DELETE for issues — closing one is
+        `PATCH {"state": "closed"}` (optionally with `state_reason`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateIssue"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/issues/{issue_number}/comments:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/IssueNumber"
+    get:
+      summary: List discussion comments of an issue or pull request
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Create a discussion comment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateComment"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+
+  /repos/{owner}/{repo}/issues/comments:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+    get:
+      summary: List discussion comments repository-wide
+      parameters:
+        - $ref: "#/components/parameters/Page"
+        - $ref: "#/components/parameters/PerPage"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  # Comment-scoped get/update/delete — GitHub's only route for a single issue
+  # comment; there is no /issues/{n}/comments/{id}.
+  /repos/{owner}/{repo}/issues/comments/{comment_id}:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/CommentId"
+    get:
+      summary: Get a discussion comment
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    patch:
+      summary: Update a discussion comment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateComment"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    delete:
+      summary: Delete a discussion comment
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+
+  /repos/{owner}/{repo}/issues/{issue_number}/labels:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/IssueNumber"
+    get:
+      summary: List labels on an issue
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    post:
+      summary: Add labels to an issue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Labels"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    put:
+      summary: Replace all labels on an issue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Labels"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+    delete:
+      summary: Remove all labels from an issue
+      responses:
+        "204":
+          $ref: "#/components/responses/NoContent"
+
+  /repos/{owner}/{repo}/issues/{issue_number}/labels/{name}:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/IssueNumber"
+      - name: name
+        in: path
+        required: true
+        schema: {type: string}
+    delete:
+      summary: Remove one label from an issue
+      description: GitHub answers 204 (the vendored spec records 200, plus 301/410 redirects) — forwarded as it arrives.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "204":
+          $ref: "#/components/responses/NoContent"
+
+  # GitHub implements POST and DELETE here only. "Is this user assigned?" is a
+  # different route (`/repos/{owner}/{repo}/assignees/{assignee}`), which this
+  # proxy does NOT whitelist — a GET on this path is forwarded but GitHub has no
+  # such endpoint and answers 404/405.
+  /repos/{owner}/{repo}/issues/{issue_number}/assignees:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+      - $ref: "#/components/parameters/IssueNumber"
+    post:
+      summary: Add assignees to an issue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Assignees"
+      responses:
+        "201":
+          $ref: "#/components/responses/Created"
+    delete:
+      summary: Remove assignees from an issue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Assignees"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+  /repos/{owner}/{repo}/labels:
+    parameters:
+      - $ref: "#/components/parameters/Owner"
+      - $ref: "#/components/parameters/Repo"
+    get:
+      summary: List repository labels
+      description: The source of valid label names when creating or updating issues.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+
+components:
+  parameters:
+    Owner:
+      name: owner
+      in: path
+      required: true
+      schema: {type: string}
+    Repo:
+      name: repo
+      in: path
+      required: true
+      schema: {type: string}
+    PullNumber:
+      name: pull_number
+      in: path
+      required: true
+      schema: {type: integer, pattern: "^\\d+$"}
+    IssueNumber:
+      name: issue_number
+      in: path
+      required: true
+      schema: {type: integer, pattern: "^\\d+$"}
+    ReviewId:
+      name: review_id
+      in: path
+      required: true
+      schema: {type: integer, pattern: "^\\d+$"}
+    CommentId:
+      name: comment_id
+      in: path
+      required: true
+      schema: {type: integer, pattern: "^\\d+$"}
+    Page:
+      name: page
+      in: query
+      schema: {type: integer, minimum: 1}
+    PerPage:
+      name: per_page
+      in: query
+      schema: {type: integer, minimum: 1, maximum: 100}
+
+  responses:
+    Ok:
+      description: GitHub's response, verbatim (body schema in `specs/github/openapi.yml`)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Passthrough"
+    Created:
+      description: Created — GitHub's response body, verbatim
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Passthrough"
+    Accepted:
+      description: Accepted — the work is queued upstream; GitHub's response body, verbatim
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Passthrough"
+    NoContent:
+      description: GitHub's 204 — no body
+    GithubError:
+      description: GitHub's own error response, forwarded unchanged
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/GithubError"
+    # The three responses below are the proxy's own and apply to every request
+    # in this document; they are defined once here instead of repeated on each
+    # operation. 400 (invalid Content-Length), 404 (path not whitelisted) and
+    # 502 (GitHub unreachable) are documented in info.description.
+    ProxyNotFound:
+      description: Path is not on the whitelist — produced by the proxy, not GitHub. Applies to every path.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProxyError"
+    ProxyBadGateway:
+      description: GitHub unreachable or timed out (30 s). Applies to every path.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ProxyError"
+
+  schemas:
+    Passthrough:
+      description: >
+        The upstream GitHub resource. Shapes are GitHub's and are recorded in
+        `specs/github/openapi.yml`; the proxy neither validates nor rewrites them.
+      type: object
+      additionalProperties: true
+
+    ProxyError:
+      type: object
+      description: Error produced by the proxy itself
+      properties:
+        error:
+          type: string
+
+    GithubError:
+      type: object
+      description: >
+        Error produced by GitHub and forwarded unchanged — 401/403 (bad or
+        rate-limited PAT), 404 (no such repo/PR/issue), 422 (validation).
+      properties:
+        message:
+          type: string
+        documentation_url:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              resource:
+                type: string
+              field:
+                type: string
+              code:
+                type: string
+              message:
+                type: string
+
+    CreatePullRequest:
+      type: object
+      required: [title, head, base]
+      properties:
+        title:
+          type: string
+        head:
+          type: string
+          description: "Name of the branch where your changes are implemented (`branch`, or `fork:branch`)"
+        base:
+          type: string
+          description: Name of the branch you want the changes pulled into
+        body:
+          type: string
+        draft:
+          type: boolean
+        maintainer_can_modify:
+          type: boolean
+        issue:
+          type: integer
+          description: Create the PR from an existing issue
+
+    UpdatePullRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        state:
+          type: string
+          enum: [open, closed]
+        base:
+          type: string
+        draft:
+          type: boolean
+
+    MergePullRequest:
+      type: object
+      properties:
+        commit_title:
+          type: string
+        commit_message:
+          type: string
+        sha:
+          type: string
+          description: Required head sha — guards against merging a moved branch
+
+    UpdateBranch:
+      type: object
+      properties:
+        expected_head_sha:
+          type: string
+
+    RequestReviewers:
+      type: object
+      properties:
+        reviewers:
+          type: array
+          items:
+            type: string
+          description: GitHub login names
+        team_reviewers:
+          type: array
+          items:
+            type: string
+          description: Team names, without the org prefix
+
+    CreateReview:
+      type: object
+      properties:
+        commit_id:
+          type: string
+        body:
+          type: string
+        event:
+          type: string
+          enum: [APPROVE, REQUEST_CHANGES, COMMENT]
+          description: Omit to create a PENDING review
+        comments:
+          type: array
+          description: Inline comments attached to the review
+          items:
+            type: object
+            required: [path, body]
+            properties:
+              path:
+                type: string
+              body:
+                type: string
+              line:
+                type: integer
+              side:
+                type: string
+                enum: [LEFT, RIGHT]
+              start_line:
+                type: integer
+              end_line:
+                type: integer
+
+    SubmitReview:
+      type: object
+      required: [event]
+      properties:
+        body:
+          type: string
+        event:
+          type: string
+          enum: [APPROVE, REQUEST_CHANGES, COMMENT]
+
+    CreateReviewComment:
+      type: object
+      required: [body, commit_id, path]
+      properties:
+        body:
+          type: string
+        commit_id:
+          type: string
+          description: Commit sha the comment applies to
+        path:
+          type: string
+          description: Relative path of the commented file
+        line:
+          type: integer
+          description: Line in the file at the diff position
+        side:
+          type: string
+          enum: [LEFT, RIGHT]
+        start_line:
+          type: integer
+        end_line:
+          type: integer
+        in_reply_to:
+          type: integer
+          description: Review comment id to reply to (the `/replies` route is preferred)
+
+    UpdateComment:
+      type: object
+      required: [body]
+      properties:
+        body:
+          type: string
+
+    CreateReaction:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          enum: ["+1", "-1", laugh, confused, heart, hooray, rocket, eyes]
+
+    CreateIssue:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        labels:
+          type: array
+          items:
+            type: string
+        assignees:
+          type: array
+          items:
+            type: string
+        milestone:
+          type: integer
+
+    UpdateIssue:
+      type: object
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        state:
+          type: string
+          enum: [open, closed]
+        state_reason:
+          type: string
+          enum: [completed, not_planned, reopened]
+        labels:
+          type: array
+          items:
+            type: string
+        assignees:
+          type: array
+          items:
+            type: string
+        milestone:
+          type: integer
+
+    Labels:
+      type: object
+      required: [labels]
+      properties:
+        labels:
+          type: array
+          items:
+            type: string
+
+    Assignees:
+      type: object
+      required: [assignees]
+      properties:
+        assignees:
+          type: array
+          items:
+            type: string

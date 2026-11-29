@@ -63,7 +63,7 @@ open → in-progress → done | closed
 | `done` | Work is complete. |
 | `closed` | Task is closed (e.g. rejected, no longer needed). |
 
-`done` and `closed` are sibling terminal states — both are reached from `in-progress`. The server validates `status` on create and update and rejects unknown values with **400**. This vocabulary is the single source of truth shared by `storage.VALID_STATUSES`, `spec/openapi.yml`, and the web UI. The same write-time gate polices `priority` against `storage.VALID_PRIORITIES` (`low`, `medium`, `high`).
+`done` and `closed` are sibling terminal states — both are reached from `in-progress`. The server validates `status` on create and update and rejects unknown values with **400**. This vocabulary is the single source of truth shared by `storage.VALID_STATUSES`, `specs/server/openapi.yml`, and the web UI. The same write-time gate polices `priority` against `storage.VALID_PRIORITIES` (`low`, `medium`, `high`).
 
 ## Task File Format
 

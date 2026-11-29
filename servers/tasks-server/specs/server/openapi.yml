@@ -1,11 +1,24 @@
 openapi: "3.0.3"
 info:
   title: Tasks Server API
-  description: REST API for managing tasks stored as markdown files with YAML frontmatter.
+  description: >
+    REST API for managing tasks stored as markdown files with YAML frontmatter.
+    There is no authentication — the server is published on localhost only.
+    Anything outside the paths below returns 404 with the flat error body
+    {"error": "..."}; a whitelisted path called with an unsupported method
+    (PUT, for instance) returns 405. HEAD is supported on every GET path and
+    mirrors its status without a body. The web UI's own assets are served from
+    `/css/` and `/js/` (documented under those paths).
   version: "0.1.0"
+  license:
+    name: MIT
+    url: https://spdx.org/licenses/MIT
 servers:
   - url: http://localhost:8088
     description: Local tasks server
+
+# No authentication — the server is localhost-only by design.
+security: []
 
 paths:
   /tasks:
@@ -22,7 +35,11 @@ paths:
             type: string
         - name: status
           in: query
-          description: Filter by task status
+          description: >
+            Filter by task status. The filter is not validated — a value
+            outside the vocabulary simply matches no task (200 with an empty
+            list), unlike the write-time gate on POST/PATCH, which rejects an
+            unknown status with 400.
           required: false
           schema:
             type: string
@@ -115,7 +132,7 @@ paths:
                   task:
                     $ref: "#/components/schemas/Task"
         "400":
-          description: Invalid request (missing title, bad JSON, non-object JSON body, invalid Content-Length, unknown status or priority value, or a field with the wrong type)
+          description: Invalid request (missing title, bad JSON, non-object JSON body, invalid Content-Length, unknown status or priority value, an unsafe or invalid project name, a malformed due_date, or a field with the wrong type)
           content:
             application/json:
               schema:
@@ -212,7 +229,7 @@ paths:
                   task:
                     $ref: "#/components/schemas/Task"
         "400":
-          description: Invalid request (bad JSON, non-object JSON body, invalid Content-Length, unknown status or priority value, or a field with the wrong type)
+          description: Invalid request (bad JSON, non-object JSON body, invalid Content-Length, unknown status or priority value, an unsafe or invalid project name, a malformed due_date, or a field with the wrong type). An empty-string `project` is not an error — it is ignored, like any field the update does not carry.
           content:
             application/json:
               schema:
@@ -269,6 +286,13 @@ paths:
     head:
       summary: Mirror GET /tasks/{id} without a body
       description: 200 when the task exists, 404 when it does not.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
       responses:
         "200":
           description: Task exists (no body)
@@ -367,7 +391,78 @@ paths:
         "200":
           description: UI available (no body)
 
+  /css/{file}:
+    get:
+      summary: Serve a stylesheet from the UI's css/ directory
+      description: >
+        Static asset for the web UI. The resolved target must stay inside the
+        served directory — a traversal attempt (`../`) or a missing file is
+        answered like a missing file, 404 with the flat error body. The query
+        string is ignored (cache busting).
+      parameters:
+        - $ref: "#/components/parameters/UiFile"
+      responses:
+        "200":
+          description: The stylesheet
+          content:
+            "text/css; charset=utf-8":
+              schema:
+                type: string
+        "404":
+          description: No such asset (or it escapes the served directory)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    head:
+      summary: Mirror GET /css/{file} without a body
+      parameters:
+        - $ref: "#/components/parameters/UiFile"
+      responses:
+        "200":
+          description: Asset exists (no body)
+        "404":
+          description: No such asset (no body)
+
+  /js/{file}:
+    get:
+      summary: Serve a script from the UI's js/ directory
+      description: Same rules as `/css/{file}`.
+      parameters:
+        - $ref: "#/components/parameters/UiFile"
+      responses:
+        "200":
+          description: The script
+          content:
+            application/javascript:
+              schema:
+                type: string
+        "404":
+          description: No such asset (or it escapes the served directory)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+    head:
+      summary: Mirror GET /js/{file} without a body
+      parameters:
+        - $ref: "#/components/parameters/UiFile"
+      responses:
+        "200":
+          description: Asset exists (no body)
+        "404":
+          description: No such asset (no body)
+
 components:
+  parameters:
+    UiFile:
+      name: file
+      in: path
+      required: true
+      description: File name inside the UI's css/ or js/ directory
+      schema:
+        type: string
+
   schemas:
     Task:
       type: object
@@ -410,6 +505,12 @@ components:
         project:
           type: string
           description: Project folder name
+        filename:
+          type: string
+          description: >
+            File name the task is stored under (`{id:03d}_{title-slug}.md`) —
+            it follows title changes, so it is informational only; address a
+            task by its `id`, never by its file name.
     Error:
       type: object
       properties:

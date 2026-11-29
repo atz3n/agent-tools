@@ -14,6 +14,8 @@ All other endpoints return **404 Not Found**.
 
 > **Note:** Only the HTTP methods listed in the table above are supported (GET, POST). Other methods — including HEAD — return 405 Method Not Allowed. OPTIONS and TRACE are not implemented and return 501 from the HTTP layer itself.
 
+**Spec:** [`specs/proxy/openapi.yml`](specs/proxy/openapi.yml) is the machine-readable contract for these three endpoints, including the task and message field shapes Odoo returns. The `specs/odoo/*.http` files are the live upstream Odoo captures (login, `web_read`, messages, post) that the spec and the proxy's field lists were aligned against.
+
 ## Architecture
 
 ```

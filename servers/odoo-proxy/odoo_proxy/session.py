@@ -249,7 +249,7 @@ class OdooSession:
         """Post a note message to a thread via Odoo's /mail/message/post route.
 
         This is the route Odoo's own web client uses (captured live in
-        spec/05-post-message.http). The generic /web/dataset/call_kw route
+        specs/odoo/05-post-message.http). The generic /web/dataset/call_kw route
         cannot target a record for ``message_post`` — it invokes the method on
         an empty recordset, and ``body`` is message_post's first positional
         parameter, so passing the thread id in ``args`` collides with the

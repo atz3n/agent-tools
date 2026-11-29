@@ -2,6 +2,9 @@ openapi: "3.0.3"
 info:
   title: thunderbird-proxy
   version: "0.4.0"
+  license:
+    name: MIT
+    url: https://spdx.org/licenses/MIT
   description: >
     Mail proxy for agents. Every agent-face operation is translated into a
     command from a closed set, executed by the Thunderbird MailExtension
@@ -11,14 +14,23 @@ info:
     add-on-face response with THUNDERBIRD_ADDON_SECRET as
     X-Proxy-Proof = HMAC-SHA256(secret, "<X-Addon-Nonce>\n<body>"), which
     the add-on verifies before executing anything. Non-whitelisted paths
-    return 404; a whitelisted path with the wrong method returns 405; the
-    error body is always {"error": "..."}. When Thunderbird is not connected
+    return 404; a whitelisted path reached with a method that has a handler but
+    does not serve that path (GET, POST, PATCH or DELETE) returns 405; a method
+    the server does not implement at all — PUT, or TRACE — is refused by the
+    HTTP layer itself with 501, before the token gate and with no error body.
+    The error body is always {"error": "..."}. When Thunderbird is not connected
     or a command times out, 504 is returned; an add-on-side failure returns
     502. Every operation on both faces returns 401 with the same error body
     when the bearer token is missing or wrong (THUNDERBIRD_PROXY_TOKEN on the
-    agent face, THUNDERBIRD_ADDON_TOKEN under /addon/*). OPTIONS requests
-    carrying an Origin from a moz-extension:// add-on are answered with 204
-    and CORS headers (preflight support).
+    agent face, THUNDERBIRD_ADDON_TOKEN under /addon/*) — the gate runs before
+    path matching, so an unknown /addon/* path without the add-on token is a
+    401, not a 404. OPTIONS requests carrying an Origin from a moz-extension://
+    add-on are answered with 204 and CORS headers (preflight support); OPTIONS
+    from any other origin, or with no Origin, is the 501 above. The response
+    signature covers every reply under /addon/* (including the 204 of an empty
+    long-poll, signed over an empty body); agent-face replies carry no
+    X-Proxy-Proof. The long-poll window of GET /addon/poll is the server's
+    ADDON_POLL_WAIT (30 s) — no client parameter shortens it.
 servers:
   - url: http://localhost:8090
 security:

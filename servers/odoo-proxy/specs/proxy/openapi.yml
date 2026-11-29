@@ -1,0 +1,502 @@
+openapi: "3.0.3"
+info:
+  title: odoo-proxy
+  version: "0.1.0"
+  license:
+    name: MIT
+    url: https://spdx.org/licenses/MIT
+  description: >
+    Application server in front of an Odoo instance. The proxy owns the Odoo
+    session (GET /web/login for the CSRF token, then POST /web/login) and
+    refreshes it internally when it expires (ODOO_SESSION_TIMEOUT, 45 min by
+    default), so callers never authenticate and never see the credentials.
+    Task fields are read through project.task/web_read, thread messages
+    through /mail/thread/messages, and notes are posted through Odoo's own
+    /mail/message/post route.
+
+    Only the three paths below exist. The error shape is always the flat
+    {"error": "..."}; which status arrives depends on how far the request got:
+    a path outside the whitelist is refused before routing with **404**
+    `{"error": "endpoint not found"}`; a whitelisted path reached with a method
+    the proxy does not implement at all (HEAD, PUT, PATCH, DELETE) is answered
+    by the router with **405** `{"error": "method not allowed"}`; a whitelisted
+    path reached with a method that the proxy implements but that this path
+    does not serve (GET on `/task/message`, POST on `/task/data` or
+    `/task/messages`) falls through to the branch's own **404**
+    `{"error": "not found"}`. A missing or non-numeric `id` returns 400. An
+    Odoo round-trip that fails (login failure, unreachable instance, RPC error)
+    returns 502 with the upstream message.
+
+    The Odoo credentials (ODOO_DB, ODOO_URL, ODOO_USER, ODOO_PASSWORD) are
+    read from the environment at startup; the process exits if any is
+    missing.
+servers:
+  - url: http://localhost:8087
+    description: Local odoo-proxy (published on 127.0.0.1 by docker compose)
+
+# No client credential: the proxy holds the Odoo session itself.
+security: []
+
+paths:
+  /task/data:
+    get:
+      summary: Read one task's fields
+      operationId: getTaskData
+      description: >
+        Calls `project.task.web_read` with a fixed field specification and
+        returns the single record. When the id matches no task the result is
+        `{"task": null}` (200), because web_read returns an empty list.
+      parameters:
+        - $ref: "#/components/parameters/TaskId"
+      responses:
+        "200":
+          description: Task record
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  task:
+                    $ref: "#/components/schemas/Task"
+        "400":
+          description: Missing or non-numeric `id`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Reached with POST, which this path does not serve
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+  /task/messages:
+    get:
+      summary: Read a task's thread messages
+      operationId: getTaskMessages
+      description: >
+        Calls `/mail/thread/messages` for `thread_model=project.task` with the
+        proxy's fixed limit of 30 messages, newest first. Message bodies are
+        HTML; system notifications arrive with an empty `body` and their
+        changes in `trackingValues`.
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+      responses:
+        "200":
+          description: Thread messages
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  messages:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Message"
+        "400":
+          description: Missing or non-numeric `id`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Reached with POST, which this path does not serve
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+  /task/message:
+    post:
+      summary: Post a note to a task thread
+      operationId: postTaskMessage
+      description: >
+        Posts through `/mail/message/post` — the route Odoo's own web client
+        uses. `call_kw` cannot record-target `message_post` (its first
+        positional parameter is `body`), so this route is the only way to
+        attach a message to a task. The body is stored as HTML; a note is
+        private by default (`subtype_xmlid: mail.mt_note`).
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body:
+                  type: string
+                  description: >
+                    Message body — non-empty, sent verbatim as Odoo HTML, so
+                    wrap plain text in `<p>` if you want paragraph markup.
+                message_type:
+                  type: string
+                  description: "Odoo message type (default: `comment`)"
+                  default: comment
+                subtype_xmlid:
+                  type: string
+                  description: >
+                    Odoo subtype xmlid (default `mail.mt_note` = internal
+                    note; `mail.mt_comment` = message visible to followers)
+                  default: mail.mt_note
+      responses:
+        "200":
+          description: The posted message as Odoo returned it
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    $ref: "#/components/schemas/PostedMessage"
+        "400":
+          description: >
+            Missing or non-numeric `id`, invalid Content-Length, invalid JSON,
+            a non-object body, a missing/empty `body`, or a non-string
+            `body`/`message_type`/`subtype_xmlid`
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "404":
+          description: Reached with GET, which this path does not serve
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+components:
+  parameters:
+    TaskId:
+      name: id
+      in: query
+      required: true
+      description: Odoo task id (`project.task` record id)
+      schema:
+        type: integer
+    ThreadId:
+      name: id
+      in: query
+      required: true
+      description: Thread id — the `project.task` record the thread is attached to
+      schema:
+        type: integer
+
+  responses:
+    MethodNotAllowed:
+      description: >
+        The path is whitelisted but the method has no handler at all (HEAD, PUT,
+        PATCH, DELETE). A supported method that this particular path does not
+        serve is answered 404, not 405.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UpstreamFailed:
+      description: Odoo login or the RPC round-trip failed; the message is the upstream error
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+
+    Many2One:
+      type: object
+      description: Odoo many2one value resolved through `display_name`
+      properties:
+        id:
+          type: integer
+        display_name:
+          type: string
+
+    Many2OneOrFalse:
+      description: >
+        Odoo many2one field — `false` (not `null`) when unset. Also the shape of
+        the customer/contact (`partner_id`), stage, project and company fields.
+      oneOf:
+        - $ref: "#/components/schemas/Many2One"
+        - type: boolean
+          enum: [false]
+
+    Tag:
+      type: object
+      properties:
+        id:
+          type: integer
+        display_name:
+          type: string
+        color:
+          description: Odoo color index or hex string, `false` when unset
+          oneOf:
+            - type: integer
+            - type: string
+            - type: boolean
+              enum: [false]
+
+    Task:
+      type: object
+      nullable: true
+      description: >
+        The fields the proxy requests from `project.task.web_read`. `null` when
+        the id matches no task, since `web_read` returns an empty list. Odoo
+        returns `false` for empty relational/boolean fields and ISO-like
+        strings without timezone for datetimes (server tz, Europe/Berlin
+        context).
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        display_name:
+          type: string
+        description:
+          type: string
+          description: Internal notes as HTML
+        priority:
+          type: string
+          description: "Odoo selection value: `0` (normal), `1` (high)"
+        state:
+          type: string
+          description: "Kanban state key, e.g. `01_in_progress`"
+        stage_id:
+          $ref: "#/components/schemas/Many2OneOrFalse"
+        project_id:
+          $ref: "#/components/schemas/Many2OneOrFalse"
+        partner_id:
+          $ref: "#/components/schemas/Many2OneOrFalse"
+        user_ids:
+          type: array
+          description: Assigned users
+          items:
+            $ref: "#/components/schemas/Many2One"
+        tag_ids:
+          type: array
+          items:
+            $ref: "#/components/schemas/Tag"
+        company_id:
+          $ref: "#/components/schemas/Many2OneOrFalse"
+        date_deadline:
+          description: Deadline as `YYYY-MM-DD HH:MM:SS`, `false` when unset
+          oneOf:
+            - type: string
+            - type: boolean
+              enum: [false]
+        planned_date_begin:
+          description: Planned start as `YYYY-MM-DD HH:MM:SS`, `false` when unset
+          oneOf:
+            - type: string
+            - type: boolean
+              enum: [false]
+        progress:
+          type: number
+          description: Manually set progress percentage
+        remaining_hours:
+          type: number
+        effective_hours:
+          type: number
+        total_hours_spent:
+          type: number
+        rating_count:
+          type: integer
+        rating_avg:
+          type: number
+        subtask_count:
+          type: integer
+        dependent_tasks_count:
+          type: integer
+
+    Author:
+      type: object
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        is_company:
+          type: boolean
+        type:
+          type: string
+          description: "Odoo persona type, e.g. `partner`"
+        user:
+          description: Linked internal user, `false` for external authors
+          oneOf:
+            - type: object
+              properties:
+                id:
+                  type: integer
+                isInternalUser:
+                  type: boolean
+            - type: boolean
+              enum: [false]
+
+    Message:
+      type: object
+      description: >
+        A thread message as `/mail/thread/messages` returns it. The proxy
+        passes the upstream object through unchanged, so additional
+        Odoo-internal keys may appear.
+      properties:
+        id:
+          type: integer
+        body:
+          type: string
+          description: HTML body, empty for pure notification messages
+        date:
+          type: string
+          description: "Posting timestamp, `YYYY-MM-DD HH:MM:SS` (UTC)"
+        create_date:
+          type: string
+        write_date:
+          type: string
+        email_from:
+          type: string
+        message_type:
+          type: string
+          description: "`comment`, `notification`, `email`, ..."
+        subtype_id:
+          description: "[id, display name] pair, e.g. [2, \"Note\"]"
+          oneOf:
+            - type: array
+              items:
+                oneOf:
+                  - type: integer
+                  - type: string
+            - type: boolean
+              enum: [false]
+        subtype_description:
+          description: Human-readable subtype, `false` when absent
+          oneOf:
+            - type: string
+            - type: boolean
+              enum: [false]
+        subject:
+          description: Subject, `false` when the message has none
+          oneOf:
+            - type: string
+            - type: boolean
+              enum: [false]
+        default_subject:
+          type: string
+        model:
+          type: string
+          description: "Thread model, `project.task`"
+        res_id:
+          type: integer
+          description: Thread id — the task id
+        record_name:
+          type: string
+        author:
+          $ref: "#/components/schemas/Author"
+        recipients:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              name:
+                type: string
+              type:
+                type: string
+        is_note:
+          type: boolean
+        is_discussion:
+          type: boolean
+        pinned_at:
+          description: Pin timestamp, `false` when not pinned
+          oneOf:
+            - type: string
+            - type: boolean
+              enum: [false]
+        starred_partner_ids:
+          type: array
+          items:
+            type: integer
+        needaction_partner_ids:
+          type: array
+          items:
+            type: integer
+        history_partner_ids:
+          type: array
+          items:
+            type: integer
+        notifications:
+          type: array
+          description: Delivery notifications (inbox/email status per recipient)
+          items:
+            type: object
+        attachments:
+          type: array
+          items:
+            type: object
+        trackingValues:
+          type: array
+          description: Field changes recorded by a notification message
+          items:
+            type: object
+            properties:
+              id:
+                type: integer
+              changedField:
+                type: string
+              fieldName:
+                type: string
+              fieldType:
+                type: string
+              oldValue:
+                type: object
+              newValue:
+                type: object
+        linkPreviews:
+          type: array
+          items:
+            type: object
+        reactions:
+          type: array
+          items:
+            type: object
+        sms_ids:
+          type: array
+          items:
+            type: integer
+        scheduledDatetime:
+          description: Scheduling timestamp, `false` when not scheduled
+          oneOf:
+            - type: string
+            - type: boolean
+              enum: [false]
+        module_icon:
+          type: string
+
+    PostedMessage:
+      allOf:
+        - $ref: "#/components/schemas/Message"
+        - type: object
+          properties:
+            temporary_id:
+              description: The client-side id Odoo echoes back for the post
+              oneOf:
+                - type: number
+                - type: boolean
+                  enum: [false]

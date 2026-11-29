@@ -43,7 +43,7 @@ The proxy therefore has two faces:
   published loopback port `127.0.0.1:8090`.
 
 Thunderbird ships no machine-readable spec for its add-on APIs, so this repo
-keeps its own record: [`spec/thunderbird-api.md`](spec/thunderbird-api.md)
+keeps its own record: [`specs/thunderbird/thunderbird-api.md`](specs/thunderbird/thunderbird-api.md)
 documents every upstream call the bridge makes, the shapes it observed on a
 live Thunderbird, which of that is verified versus merely assumed, and the
 open questions. Read it before changing anything in `addon/`.

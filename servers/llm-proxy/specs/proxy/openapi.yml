@@ -1,0 +1,408 @@
+openapi: "3.0.3"
+info:
+  title: llm-proxy
+  version: "0.1.0"
+  license:
+    name: MIT
+    url: https://spdx.org/licenses/MIT
+  description: >
+    Credential-injecting reverse proxy for LLM inference. One host:port, one
+    path prefix per provider (`/openrouter` -> openrouter.ai, `/mlx-serve` ->
+    an OpenAI-compatible server at `MLX_SERVE_URL`). The prefix is stripped and,
+    where the upstream's own prefix differs, a path alias restores it —
+    `/openrouter/v1/...` becomes `/api/v1/...` on openrouter.ai, `/mlx-serve/v1/...`
+    is forwarded unchanged. The upstream-native spelling
+    (`/openrouter/api/v1/models`) resolves too. Nothing else is rewritten:
+    request and response bodies pass through byte-for-byte in the provider's
+    native dialect, and `text/event-stream` responses are copied chunk by chunk
+    with a flush per chunk, so token streaming reaches the client exactly as the
+    provider sent it (the response carries no `Transfer-Encoding`; connection
+    close signals end-of-body).
+
+    Credentials: the OpenRouter key is injected as `Authorization: Bearer
+    <OPENROUTER_API_KEY>`, overriding whatever the client sent; on credential-free
+    routes (`/mlx-serve`) the client's `Authorization` header is stripped. A route
+    whose credentials are missing is disabled — `/openrouter` returns 404 while
+    `OPENROUTER_API_KEY` is unset — rather than failing startup.
+
+    Policy: an optional shared-secret gate (`LLM_PROXY_TOKEN`) requires
+    `Authorization: Bearer <token>` on every request (401 otherwise,
+    constant-time compare); an optional `ALLOWED_MODELS` list polices the `model`
+    field of completion bodies on both dialects and every route (403 when the
+    model is not listed, 400 when the list is set but the body carries no
+    parsable model).
+
+    Errors are flat JSON: unknown prefix, non-whitelisted path or disabled route
+    -> 404; whitelisted path with the wrong method (HEAD included) -> 405;
+    unreachable upstream (connection refused) or a read timeout
+    (`LLM_UPSTREAM_TIMEOUT`, 600 s) -> 502 `{"error": "upstream request
+    failed"}` — 502 only until the upstream headers have been sent, after which
+    a stalled stream simply ends; malformed or negative `Content-Length` -> 400.
+    `OPTIONS` and `TRACE` are not implemented and return 501 from the HTTP
+    layer. Upstream error bodies (400/401/429 from the provider) are forwarded
+    unchanged.
+
+    Deliberately not whitelisted: OpenRouter's account surface (`/key`, `/keys`,
+    `/credits`, `/guardrails`, `/batches`, `/workspaces`) — readable through the
+    injected credential, they would leak key identity, limits and spend to any
+    caller — and mlx-serve's model-lifecycle routes (`/v1/load-model`,
+    `/v1/unload-model`, `/v1/models/rescan`), which could unload the model the
+    agent is running on.
+
+    The request and response schemas below are the proxy's contract, not the
+    providers': bodies are validated only for the optional model allowlist and
+    otherwise carried untouched. See `specs/openrouter/openapi.yaml` and
+    `specs/mlx-serve/api.md` for the upstream documents.
+servers:
+  - url: http://localhost:8089
+    description: Local llm-proxy (published on 127.0.0.1 by docker compose)
+
+# Anonymous by default; bearer only when LLM_PROXY_TOKEN is set.
+security:
+  - {}
+  - bearerToken: []
+
+paths:
+  # ---------------------------------------------------------------------
+  # /openrouter — https://openrouter.ai, key injected, public /v1 == /api/v1
+  # ---------------------------------------------------------------------
+  /openrouter/v1/chat/completions:
+    post:
+      summary: Chat completions (OpenAI dialect)
+      description: >
+        Streaming and non-streaming. Policed by `ALLOWED_MODELS` when set.
+        Injects the OpenRouter key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatCompletionRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/CompletionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ModelNotAllowed"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+  /openrouter/v1/messages:
+    post:
+      summary: Messages (Anthropic dialect)
+      description: >
+        What pi's built-in openrouter provider speaks; `?beta=true` is passed
+        through. Anthropic's SDK appends `/v1/messages` to a base that already
+        ends in `/v1`, so the alias also accepts `/openrouter/v1/v1/messages`.
+        Policed by `ALLOWED_MODELS` when set.
+      parameters:
+        - name: beta
+          in: query
+          description: OpenRouter's beta flag for the Anthropic dialect
+          schema: {type: string, enum: ["true"]}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessagesRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/CompletionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ModelNotAllowed"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+  /openrouter/v1/models:
+    get:
+      summary: Model catalog
+      description: Flat catalog with per-model pricing and context metadata.
+      responses:
+        "200":
+          $ref: "#/components/responses/PassthroughJson"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+
+  /openrouter/v1/models/{name}:
+    get:
+      summary: Single-segment catalog routes
+      description: >
+        The whitelist accepts any single segment after `/models` (upstream
+        pattern `[^/]+`), which is how OpenRouter's real `/models/count` (model
+        count) and `/models/user` (models tied to the injected key) are reached.
+        The proxy does not enumerate them: an unknown segment is forwarded and
+        answered by OpenRouter, typically 404.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: Catalog sub-route — `count` or `user`
+          schema: {type: string}
+      responses:
+        "200":
+          $ref: "#/components/responses/PassthroughJson"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /openrouter/v1/models/{author}/{slug}/endpoints:
+    get:
+      summary: Endpoint metadata for one model
+      parameters:
+        - $ref: "#/components/parameters/Author"
+        - $ref: "#/components/parameters/Slug"
+      responses:
+        "200":
+          $ref: "#/components/responses/PassthroughJson"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /openrouter/v1/model/{author}/{slug}:
+    get:
+      summary: Details for one model
+      description: Singular `model` segment — that is OpenRouter's route for model details.
+      parameters:
+        - $ref: "#/components/parameters/Author"
+        - $ref: "#/components/parameters/Slug"
+      responses:
+        "200":
+          $ref: "#/components/responses/PassthroughJson"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /openrouter/v1/providers:
+    get:
+      summary: Provider metadata (routing and cost display)
+      responses:
+        "200":
+          $ref: "#/components/responses/PassthroughJson"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  # ---------------------------------------------------------------------
+  # /mlx-serve — MLX_SERVE_URL, credential-free, path forwarded unchanged
+  # ---------------------------------------------------------------------
+  /mlx-serve/v1/chat/completions:
+    post:
+      summary: Chat completions (OpenAI dialect) on the local model server
+      description: Client `Authorization` is stripped before forwarding. Policed by `ALLOWED_MODELS` when set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatCompletionRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/CompletionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ModelNotAllowed"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+  /mlx-serve/v1/messages:
+    post:
+      summary: Messages (Anthropic dialect) on the local model server
+      description: Streaming, tool calling and extended thinking. Policed by `ALLOWED_MODELS` when set.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MessagesRequest"
+      responses:
+        "200":
+          $ref: "#/components/responses/CompletionResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/ModelNotAllowed"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+  /mlx-serve/v1/models:
+    get:
+      summary: Loaded models and capabilities
+      description: What pi's dynamic provider discovery reads.
+      responses:
+        "200":
+          $ref: "#/components/responses/PassthroughJson"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          $ref: "#/components/responses/MethodNotAllowed"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+  /mlx-serve/health:
+    get:
+      summary: Health check of the local model server
+      responses:
+        "200":
+          $ref: "#/components/responses/PassthroughJson"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "502":
+          $ref: "#/components/responses/UpstreamFailed"
+
+components:
+  securitySchemes:
+    bearerToken:
+      type: http
+      scheme: bearer
+      description: >
+        The optional shared-secret gate `LLM_PROXY_TOKEN`. The provider's own
+        credential is never supplied by the client — the proxy injects it
+        (`/openrouter`) or strips the client's header entirely (`/mlx-serve`).
+
+  parameters:
+    Author:
+      name: author
+      in: path
+      required: true
+      schema: {type: string}
+    Slug:
+      name: slug
+      in: path
+      required: true
+      schema: {type: string}
+
+  responses:
+    CompletionResponse:
+      description: >
+        The provider's completion, verbatim — a JSON body, or an SSE stream
+        (`text/event-stream`) copied chunk-by-chunk when the request asked for
+        `"stream": true`.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Passthrough"
+        text/event-stream:
+          schema:
+            type: string
+            description: "Provider-native SSE frames (`data: {...}`), unbuffered"
+    PassthroughJson:
+      description: The provider's JSON body, verbatim
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Passthrough"
+    BadRequest:
+      description: >
+        Invalid `Content-Length`, or `ALLOWED_MODELS` is set and the body
+        carries no parsable `model` field
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unauthorized:
+      description: >
+        `LLM_PROXY_TOKEN` is set and the request did not present
+        `Authorization: Bearer <token>`
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    ModelNotAllowed:
+      description: The body's `model` is not in `ALLOWED_MODELS`
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: >
+        Unknown route prefix, path not on the route's whitelist, or the route is
+        disabled because its credentials are missing. Applies to every path.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    MethodNotAllowed:
+      description: >
+        Path is whitelisted for another method. Applies to every path.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UpstreamFailed:
+      description: >
+        Provider unreachable (connection refused) or read timeout
+        (`LLM_UPSTREAM_TIMEOUT`); only answerable before the upstream response
+        headers are forwarded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    Error:
+      type: object
+      description: Error produced by the proxy itself (provider errors pass through unchanged)
+      properties:
+        error:
+          type: string
+
+    Passthrough:
+      description: >
+        The provider's own document — OpenAI-style, Anthropic-style or
+        server-specific. Never validated, translated or rewritten by the proxy;
+        see `specs/openrouter/openapi.yaml` and `specs/mlx-serve/api.md`.
+      type: object
+      additionalProperties: true
+
+    ChatCompletionRequest:
+      type: object
+      description: >
+        OpenAI chat-completions body, passed through untouched. Only `model` is
+        read by the proxy — for the optional `ALLOWED_MODELS` gate.
+      required: [model]
+      additionalProperties: true
+      properties:
+        model:
+          type: string
+          description: Provider-native model id (e.g. `openai/gpt-4o` on OpenRouter)
+        messages:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        stream:
+          type: boolean
+          description: Ask for an SSE stream — copied unbuffered by the proxy
+
+    MessagesRequest:
+      type: object
+      description: >
+        Anthropic-Messages body, passed through untouched. Only `model` is read
+        by the proxy — for the optional `ALLOWED_MODELS` gate.
+      required: [model]
+      additionalProperties: true
+      properties:
+        model:
+          type: string
+        messages:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        max_tokens:
+          type: integer
+        stream:
+          type: boolean

@@ -61,7 +61,7 @@ OPENROUTER = _route("openrouter", "/openrouter", "https://openrouter.ai", [
     # Anthropic-Messages dialect (what pi's built-in openrouter provider uses;
     # openrouter.ai serves it at /api/v1/messages?beta=true).
     ("POST", r"^/api/v1/messages$"),
-    # Model catalog (pi's /model list, cost metadata). Per spec/openrouter:
+    # Model catalog (pi's /model list, cost metadata). Per specs/openrouter:
     # the catalog is flat; model details are GET /model/{author}/{slug} (singular),
     # endpoint metadata is GET /models/{author}/{slug}/endpoints. The single-
     # segment pattern additionally covers the real /models/count and /models/user.
@@ -80,7 +80,7 @@ OPENROUTER = _route("openrouter", "/openrouter", "https://openrouter.ai", [
 # whose SDK appends '/v1/messages' to a base that already ends in '/v1'.
 
 MLX_SERVE = _route("mlx-serve", "/mlx-serve", config.MLX_SERVE_URL, [
-    # OpenAI-compatible server (spec/mlx-serve/api.md). Inference surface only:
+    # OpenAI-compatible server (specs/mlx-serve/api.md). Inference surface only:
     # the two chat dialects, the model catalog, and the health check. Admin
     # routes (/v1/load-model, /v1/unload-model, /v1/models/rescan) stay out —
     # an agent must not be able to unload the model pi is running on.

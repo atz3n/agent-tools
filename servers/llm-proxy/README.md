@@ -131,7 +131,8 @@ python3 -m unittest tests.test_server -v
 
 ## Spec
 
-- `spec/openrouter/openapi.yaml` — the upstream OpenAPI document (server root `https://openrouter.ai/api/v1`).
-- `spec/mlx-serve/api.md` — the HTTP API reference from the [ddalcu/mlx-serve](https://github.com/ddalcu/mlx-serve) repo (`docs/api.md`, fetched from commit `9e3311c21743`); the project ships no OpenAPI file.
+- `specs/proxy/openapi.yml` — this proxy's own OpenAPI document: every public route, the optional `LLM_PROXY_TOKEN` gate, the model allowlist responses and the pass-through/SSE contract.
+- `specs/openrouter/openapi.yaml` — the upstream OpenAPI document (server root `https://openrouter.ai/api/v1`).
+- `specs/mlx-serve/api.md` — the HTTP API reference from the [ddalcu/mlx-serve](https://github.com/ddalcu/mlx-serve) repo (`docs/api.md`, fetched from commit `9e3311c21743`); the project ships no OpenAPI file.
 
 Both route whitelists are aligned against these documents. The whitelists intentionally cover only the inference and read-only catalog surface: OpenRouter account surfaces (`/key`, `/keys`, `/credits`, `/guardrails`, `/batches`, `/workspaces`, …) and mlx-serve model-lifecycle routes (`/v1/load-model`, `/v1/unload-model`, `/v1/models/rescan`) stay unlisted and return 404 — anything that leaks key identity, budget or spend through the injected credential is operator-only.
