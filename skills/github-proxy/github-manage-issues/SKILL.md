@@ -171,8 +171,10 @@ curl -s $PROXY/repos/{owner}/{repo}/labels | jq '.[].name'
 ## Assignees
 
 ```bash
-# Check whether a user can be assigned
-curl -s "$PROXY/repos/{owner}/{repo}/issues/42/assignees?assignee=octocat" | jq '.'
+# Who is assigned? Read it off the issue — GitHub has no "check assignee" route
+# on this path (GET /issues/{n}/assignees is 404 upstream), and the repo-level
+# check route (/repos/{owner}/{repo}/assignees/{assignee}) is not proxied.
+curl -s "$PROXY/repos/{owner}/{repo}/issues/42" | jq '.assignees[].login'
 
 # Add assignees
 curl -s -X POST $PROXY/repos/{owner}/{repo}/issues/42/assignees \
@@ -187,7 +189,8 @@ curl -s -X DELETE $PROXY/repos/{owner}/{repo}/issues/42/assignees \
 
 ## Response Handling
 
-All responses are JSON (except DELETE which returns `204`). Parse with `jq`:
+All responses are JSON (except `204 No Content` answers such as label and
+review deletions, which have no body). Parse with `jq`:
 
 ```bash
 # Pretty-print

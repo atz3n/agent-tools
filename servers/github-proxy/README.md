@@ -51,7 +51,7 @@ A lightweight HTTP proxy that exposes a subset of endpoints from the GitHub REST
 | PUT | `/repos/{owner}/{repo}/issues/{number}/labels` | Replace all labels on an issue |
 | DELETE | `/repos/{owner}/{repo}/issues/{number}/labels` | Remove all labels from an issue |
 | DELETE | `/repos/{owner}/{repo}/issues/{number}/labels/{name}` | Remove a label from an issue |
-| GET | `/repos/{owner}/{repo}/issues/{number}/assignees` | Check assignee |
+| GET | `/repos/{owner}/{repo}/issues/{number}/assignees` | ⚠️ No such GitHub endpoint (404 upstream) — read `assignees` off `GET /issues/{number}`; GitHub's own check route `/assignees/{assignee}` is not whitelisted |
 | POST | `/repos/{owner}/{repo}/issues/{number}/assignees` | Add assignees |
 | DELETE | `/repos/{owner}/{repo}/issues/{number}/assignees` | Remove assignees |
 | GET | `/repos/{owner}/{repo}/labels` | List repository labels |
@@ -122,7 +122,7 @@ python3 -m unittest tests.test_server -v
 
 Tests cover:
 - **Endpoint whitelist** — all PR CRUD, reviews, comments, comment replies, reactions, merge, metadata endpoints
-- **Issue whitelist** — issue CRUD, comments, labels, assignees, repository labels
+- **Issue whitelist** — issue CRUD, comments, labels, assignees (add/remove), repository labels
 - **Blocked endpoints** — repos, branches, commits, users, search, notifications, milestones, etc.
 - **Query parameter stripping** — paths with `?state=open` etc. match correctly
 - **Configuration** — TARGET, PORT, TOKEN from env
@@ -180,7 +180,7 @@ For issue lifecycle operations:
 - **Issue operations** — list, create, get, update (close/reopen)
 - **Comments** — list, create, get, update, delete issue comments
 - **Labels** — list/add/remove/replace labels on an issue, list repository labels
-- **Assignees** — check, add, remove assignees
+- **Assignees** — add, remove (and read them off the issue itself)
 
 ### Using the skills in harnesses
 
