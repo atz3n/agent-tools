@@ -27,6 +27,16 @@ TEST_TOKEN = "test-token"
 TEST_ADDON_TOKEN = "test-addon-token"
 TEST_ADDON_SECRET = "test-addon-secret"
 
+# The closed command set, shared with the add-on's node suite (see
+# addon/__test__/commands.test.mjs): the proxy table and the dispatcher are
+# only equal as long as both are pinned against this list.
+COMMAND_SET_PATH = os.path.join(os.path.dirname(__file__), "command-set.json")
+
+
+def command_set() -> set[str]:
+    with open(COMMAND_SET_PATH, encoding="utf-8") as fh:
+        return set(json.load(fh))
+
 
 class _LogCapture(logging.Handler):
     """Captures log records for testing."""
@@ -50,13 +60,20 @@ class TestWhitelist(unittest.TestCase):
             "GET /accounts": "accounts.list",
             "GET /identities?account=acc1": "identities.list",
             "GET /folders?account=acc1": "folders.list",
+            "POST /folders": "folders.create",
+            "POST /folders/mark-read": "folders.markRead",
+            "PATCH /folders/acc1%2FNews": "folders.update",
+            "DELETE /folders/f1": "folders.delete",
             "GET /mail/list?folderId=f1&limit=5": "messages.list",
             "GET /mail/search?subject=hi": "messages.search",
-            "GET /mail/msgABC123": "message.get",
+            "GET /mail/1234567890": "message.get",
             "POST /mail/send": "message.send",
             "POST /mail/draft": "message.draft",
-            "PATCH /mail/msgABC123": "message.update",
-            "DELETE /mail/msgABC123": "message.delete",
+            "POST /mail/move": "messages.move",
+            "POST /mail/mark": "messages.mark",
+            "POST /mail/trash": "messages.trash",
+            "PATCH /mail/1234567890": "message.update",
+            "DELETE /mail/1234567890": "message.delete",
         }
         for spec, command in cases.items():
             method, path = spec.split(" ")
@@ -75,23 +92,53 @@ class TestWhitelist(unittest.TestCase):
         assert matched is not None
         self.assertEqual(matched[1], {"unread": "true", "to": "a@b.c", "subject": "hi"})
 
+    def test_search_requires_a_filter(self) -> None:
+        params, error = whitelist.validate_search_params({"subject": "hi"})
+        self.assertEqual((params, error), ({"subject": "hi"}, ""))
+        _, error = whitelist.validate_search_params({"account": "account1", "folder": "INBOX"})
+        self.assertEqual(error, "")
+        params, error = whitelist.validate_search_params({})
+        self.assertIsNone(params)
+        self.assertIn("at least one of", error)
+
     def test_unknown_paths_never_match(self) -> None:
-        for path in ("/", "/mail", "/mail/forward/xyz", "/admin", "/addon/poll", "/mail/list/extra"):
+        paths = ("/", "/mail", "/mail/forward/xyz", "/admin", "/addon/poll", "/mail/list/extra")
+        paths += ("/folders/acc1/News",)  # raw '/' in a folder id is not routable
+        for path in paths:
             self.assertIsNone(whitelist.match_endpoint("GET", path), path)
+        # mark-read is a literal POST route, not a folder id
+        self.assertIsNone(whitelist.match_endpoint("POST", "/folders/mark-read/extra"))
 
     def test_wrong_method_is_known_path(self) -> None:
         self.assertIsNone(whitelist.match_endpoint("POST", "/accounts"))
         self.assertTrue(whitelist.path_known_any_method("/accounts"))
         self.assertFalse(whitelist.path_known_any_method("/nope"))
+        # /folders/{id} exists (PATCH/DELETE) — a GET there is a 405, not a 404.
+        self.assertIsNone(whitelist.match_endpoint("GET", "/folders/f1"))
+        self.assertTrue(whitelist.path_known_any_method("/folders/f1"))
+        # A raw '/' in a folder id is not routable — it must be percent-encoded.
+        self.assertFalse(whitelist.path_known_any_method("/folders/acc1/News"))
 
     def test_head_mirrors_get(self) -> None:
         matched = whitelist.match_endpoint("HEAD", "/accounts")
         self.assertIsNotNone(matched)
 
     def test_path_param_extracted_and_unquoted(self) -> None:
-        matched = whitelist.match_endpoint("GET", "/mail/abc%2Fdef%3D%3D")
+        matched = whitelist.match_endpoint("GET", "/mail/12345")
         assert matched is not None
-        self.assertEqual(matched[1]["message_id"], "abc/def==")
+        self.assertEqual(matched[1]["message_id"], "12345")
+
+    def test_static_mail_routes_are_not_shadowed_by_message_id(self) -> None:
+        matched = whitelist.match_endpoint("GET", "/mail/send")
+        self.assertIsNone(matched)  # send is POST-only...
+        self.assertTrue(whitelist.path_known_any_method("/mail/send"))  # ...so: 405, not a message.get
+        self.assertIsNone(whitelist.match_endpoint("GET", "/mail/abc"))  # ids are numeric
+        self.assertFalse(whitelist.path_known_any_method("/mail/abc"))  # so: 404
+
+    def test_folder_id_path_param_unquoted(self) -> None:
+        matched = whitelist.match_endpoint("PATCH", "/folders/acc1%2FNews%5Bx%5D")
+        assert matched is not None
+        self.assertEqual(matched[1]["folder_id"], "acc1/News[x]")
 
     def test_only_whitelisted_query_keys_pass(self) -> None:
         matched = whitelist.match_endpoint("GET", "/mail/list?folderId=f1&evil=1")
@@ -99,13 +146,7 @@ class TestWhitelist(unittest.TestCase):
         self.assertEqual(matched[1], {"folderId": "f1"})
 
     def test_command_set_is_closed(self) -> None:
-        self.assertEqual(
-            whitelist.COMMANDS,
-            {
-                "accounts.list", "identities.list", "folders.list", "messages.list", "messages.search",
-                "message.get", "message.send", "message.draft", "message.update", "message.delete",
-            },
-        )
+        self.assertEqual(whitelist.COMMANDS, command_set())
 
     def test_addon_face_is_exactly_the_fixed_set(self) -> None:
         self.assertEqual(
@@ -188,6 +229,136 @@ class TestBodyValidation(unittest.TestCase):
         params, error = whitelist.validate_update_body(b'{"tags": ["work", 7]}')
         self.assertIsNone(params)
         self.assertIn("tags must be an array of tag names", error)
+        params, error = whitelist.validate_update_body(b'{"junk": true}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params, {"junk": True})
+        params, error = whitelist.validate_update_body(b'{"junk": "yes"}')
+        self.assertIsNone(params)
+        self.assertIn("junk must be a boolean", error)
+        params, error = whitelist.validate_update_body(b'{"moveTo": "acc1/INBOX"}')
+        self.assertEqual(error, "")
+        params, error = whitelist.validate_update_body(b'{"moveTo": ""}')
+        self.assertIsNone(params)
+        self.assertIn("moveTo must be a non-empty folder id string", error)
+        params, error = whitelist.validate_update_body(b'{"moveTo": "  "}')
+        self.assertIsNone(params)
+        self.assertIn("moveTo must be a non-empty folder id string", error)
+        params, error = whitelist.validate_update_body(b'{"junk": true, "moveTo": "acc1/INBOX"}')
+        self.assertIsNone(params)
+        self.assertIn("moveTo cannot be combined with junk", error)
+        params, error = whitelist.validate_update_body(b'{"junk": false, "moveTo": "acc1/INBOX"}')
+        self.assertIsNone(params)
+        self.assertIn("moveTo cannot be combined with junk", error)
+
+    def test_folder_create_body_parent_variants(self) -> None:
+        params, error = whitelist.validate_folder_create_body(b'{"name": "Newsletter", "parentFolderId": "acc1"}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params, {"name": "Newsletter", "folderId": "acc1"})
+        params, error = whitelist.validate_folder_create_body(
+            b'{"name": "Newsletter", "account": "acc1", "folder": "INBOX"}'
+        )
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params, {"name": "Newsletter", "account": "acc1", "folder": "INBOX"})
+
+    def test_folder_create_body_errors(self) -> None:
+        for body, fragment in [
+            (b"{}", "name is required"),
+            (b'{"parentFolderId": "acc1"}', "name is required"),
+            (b'{"name": "  ", "parentFolderId": "p"}', "name is required"),
+            (b'{"name": "a/b", "parentFolderId": "p"}', "name must not contain"),
+            (b'{"name": "n"}', "parentFolderId (or account + folder) is required"),
+            (b'{"name": "n", "account": "a"}', "parentFolderId (or account + folder) is required"),
+            (b'{"name": "n", "parentFolderId": 3}', "parentFolderId must be a non-empty string"),
+            (b'{"name": "n", "parentFolderId": ""}', "parentFolderId must be a non-empty string"),
+            (b'{"name": "n", "account": "a", "folder": ""}', "folder must be a non-empty string"),
+            (b'{"name": "n", "account": "  ", "folder": "INBOX"}', "account must be a non-empty string"),
+            (b'{"name": "n", "parentFolderId": "p", "account": "a", "folder": "f"}', "specify one parent locator"),
+            (b'{"name": "n", "parentFolderId": "p", "folder": "f"}', "specify one parent locator"),
+            (b'{"name": "n", "parentFolderId": "p", "extra": 1}', "unsupported field"),
+            (b"not json", "valid JSON"),
+            (b"[]", "must be a JSON object"),
+        ]:
+            params, error = whitelist.validate_folder_create_body(body)
+            self.assertIsNone(params, body)
+            self.assertIn(fragment, error, f"{body}: {error}")
+
+    def test_folder_update_body(self) -> None:
+        params, error = whitelist.validate_folder_update_body(b'{"name": "Renamed"}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params, {"name": "Renamed"})
+        for body, fragment in [
+            (b"{}", "name is required"),
+            (b'{"name": "a/b"}', "name must not contain"),
+            (b'{"name": "n", "id": "x"}', "unsupported field"),
+        ]:
+            params, error = whitelist.validate_folder_update_body(body)
+            self.assertIsNone(params, body)
+            self.assertIn(fragment, error, f"{body}: {error}")
+
+    def test_move_body(self) -> None:
+        params, error = whitelist.validate_move_body(b'{"ids": [7, "8"], "to": "acc1/News"}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params, {"ids": ["7", "8"], "to": "acc1/News"})
+        for body, fragment in [
+            (b'{"ids": [], "to": "f"}', "ids must be a non-empty array"),
+            (b'{"ids": [1, null], "to": "f"}', "ids must be a non-empty array"),
+            (b'{"ids": [true], "to": "f"}', "ids must be a non-empty array"),
+            (b'{"ids": [1]}', "to must be a folder id string"),
+            (b'{"ids": [1], "to": ""}', "to must be a folder id string"),
+            (b'{"ids": [1], "to": "f", "extra": 1}', "unsupported field"),
+            (json.dumps({"ids": list(range(whitelist.MAX_MOVE_IDS + 1)), "to": "f"}).encode(), "at most"),
+        ]:
+            params, error = whitelist.validate_move_body(body)
+            self.assertIsNone(params, body)
+            self.assertIn(fragment, error, f"{body}: {error}")
+
+    def test_folder_read_body(self) -> None:
+        params, error = whitelist.validate_folder_read_body(b'{"folderId": "acc1/INBOX"}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params, {"folderId": "acc1/INBOX"})
+        for body, fragment in [
+            (b"{}", "folderId (or account + folder) is required"),
+            (b'{"account": "a"}', "folderId (or account + folder) is required"),
+            (b'{"folderId": 7}', "folderId must be a non-empty string"),
+            (b'{"folderId": "f", "account": "a", "folder": "b"}', "not both"),
+            (b'{"folderId": "f", "ids": [1]}', "unsupported field"),
+        ]:
+            params, error = whitelist.validate_folder_read_body(body)
+            self.assertIsNone(params, body)
+            self.assertIn(fragment, error, f"{body}: {error}")
+
+    def test_mark_body(self) -> None:
+        params, error = whitelist.validate_mark_body(b'{"ids": [1, 2], "starred": true}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params, {"ids": ["1", "2"], "flagged": True})
+        for body, fragment in [
+            (b'{"ids": [1]}', "at least one of read, starred is required"),
+            (b'{"ids": [1], "read": "yes"}', "read must be a boolean"),
+            (b'{"ids": [1], "tags": ["x"], "read": true}', "unsupported field"),
+            (b'{"ids": [1], "folderId": "f", "read": true}', "unsupported field"),
+        ]:
+            params, error = whitelist.validate_mark_body(body)
+            self.assertIsNone(params, body)
+            self.assertIn(fragment, error, f"{body}: {error}")
+
+    def test_trash_body(self) -> None:
+        params, error = whitelist.validate_trash_body(b'{"ids": [7, "8"]}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params, {"ids": ["7", "8"]})
+        params, error = whitelist.validate_trash_body(b'{"ids": [1], "read": true}')
+        self.assertIsNone(params)
+        self.assertIn("unsupported field", error)
+        params, error = whitelist.validate_trash_body(b'{"ids": []}')
+        self.assertIsNone(params)
+        self.assertIn("ids must be a non-empty array", error)
 
     def test_extract_recipients(self) -> None:
         params, _ = whitelist.validate_mail_body(
@@ -208,7 +379,7 @@ class TestConfig(unittest.TestCase):
         with patch.dict(os.environ, env, clear=False):
             module = importlib.reload(config)
         self.assertEqual(module.PORT, 8090)
-        self.assertEqual(module.COMMAND_TIMEOUT, 30)
+        self.assertEqual(module.COMMAND_TIMEOUT, 75)
         self.assertEqual(module.ALLOWED_SENDERS, frozenset())
 
     def test_env_overrides(self) -> None:
@@ -575,7 +746,7 @@ class TestHTTPServer(unittest.TestCase):
 
     def test_addon_error_maps_to_502(self) -> None:
         self._start_addon(lambda c: {"ok": False, "error": "no such folder"})
-        status, body = self._request("GET", "/mail/abc")
+        status, body = self._request("GET", "/mail/123")
         self.assertEqual(status, 502)
         assert body is not None
         self.assertEqual(body["error"], "no such folder")
@@ -596,10 +767,109 @@ class TestHTTPServer(unittest.TestCase):
 
     def test_patch_validation_400(self) -> None:
         self._start_addon()
-        status, body = self._request("PATCH", "/mail/abc", {"delete": True})
+        status, body = self._request("PATCH", "/mail/123", {"delete": True})
         self.assertEqual(status, 400)
         assert body is not None
         self.assertIn("unsupported field", body["error"])
+
+    def _wait_for_command(self) -> dict[str, Any]:
+        assert self.addon is not None
+        for _ in range(100):
+            if self.addon.seen:
+                return self.addon.seen[0]
+            threading.Event().wait(0.02)
+        self.fail("add-on never received a command")
+
+    def test_folder_create_roundtrip(self) -> None:
+        self._start_addon(lambda c: {"ok": True, "data": {"folder": {"id": "acc1/News", "name": "Newsletter"}}})
+        status, body = self._request("POST", "/folders", {"name": "Newsletter", "parentFolderId": "acc1"})
+        self.assertEqual(status, 200)
+        assert body is not None
+        self.assertEqual(body["folder"]["name"], "Newsletter")
+        command = self._wait_for_command()
+        self.assertEqual(command["command"], "folders.create")
+        self.assertEqual(command["params"], {"name": "Newsletter", "folderId": "acc1"})
+
+    def test_folder_create_validation_400(self) -> None:
+        self._start_addon()
+        status, body = self._request("POST", "/folders", {"parentFolderId": "acc1"})
+        self.assertEqual(status, 400)
+        assert body is not None
+        self.assertIn("name is required", body["error"])
+
+    def test_folder_rename_and_delete_roundtrips(self) -> None:
+        self._start_addon(lambda c: {"ok": True, "data": {"folder": {"id": "acc1/News"}, "deleted": True}})
+        status, _ = self._request("PATCH", "/folders/acc1%2FNews", {"name": "Archive"})
+        self.assertEqual(status, 200)
+        command = self._wait_for_command()
+        self.assertEqual(command["command"], "folders.update")
+        self.assertEqual(command["params"], {"folder_id": "acc1/News", "name": "Archive"})
+        status, body = self._request("DELETE", "/folders/acc1%2FNews")
+        self.assertEqual(status, 200)
+        assert body is not None
+        self.assertTrue(body["deleted"])
+        for _ in range(100):
+            if len(self.addon.seen) > 1:  # type: ignore[union-attr]
+                break
+            threading.Event().wait(0.02)
+        else:
+            self.fail("add-on never received the delete command")
+        delete = self.addon.seen[1]  # type: ignore[index]
+        self.assertEqual(delete["command"], "folders.delete")
+        self.assertEqual(delete["params"], {"folder_id": "acc1/News"})
+
+    def test_folder_delete_not_empty_is_502(self) -> None:
+        self._start_addon(lambda c: {"ok": False, "error": "folder is not empty — move or trash its messages first"})
+        status, body = self._request("DELETE", "/folders/acc1%2FNews")
+        self.assertEqual(status, 502)
+        assert body is not None
+        self.assertIn("not empty", body["error"])
+
+    def test_mail_move_roundtrip(self) -> None:
+        self._start_addon(lambda c: {"ok": True, "data": {"moved": 2}})
+        status, body = self._request("POST", "/mail/move", {"ids": [7, 8], "to": "acc1/News"})
+        self.assertEqual(status, 200)
+        assert body is not None
+        self.assertEqual(body["moved"], 2)
+        command = self._wait_for_command()
+        self.assertEqual(command["command"], "messages.move")
+        self.assertEqual(command["params"], {"ids": ["7", "8"], "to": "acc1/News"})
+
+    def test_mail_move_validation_400(self) -> None:
+        self._start_addon()
+        status, body = self._request("POST", "/mail/move", {"ids": [], "to": "acc1/News"})
+        self.assertEqual(status, 400)
+        assert body is not None
+        self.assertIn("ids", body["error"])
+
+    def test_search_without_filter_400(self) -> None:
+        # The README promises 400 for validation errors — the proxy checks the
+        # filter requirement itself instead of letting the add-on's throw
+        # surface as 502.
+        status, body = self._request("GET", "/mail/search")
+        self.assertEqual(status, 400)
+        assert body is not None
+        self.assertIn("at least one of", body["error"])
+
+    def test_mail_mark_roundtrip(self) -> None:
+        self._start_addon(lambda c: {"ok": True, "data": {"updated": 2}})
+        status, body = self._request("POST", "/mail/mark", {"ids": [7, 8], "read": True})
+        self.assertEqual(status, 200)
+        assert body is not None
+        self.assertEqual(body["updated"], 2)
+        command = self._wait_for_command()
+        self.assertEqual(command["command"], "messages.mark")
+        self.assertEqual(command["params"], {"ids": ["7", "8"], "read": True})
+
+    def test_mail_trash_roundtrip(self) -> None:
+        self._start_addon(lambda c: {"ok": True, "data": {"trashed": 2}})
+        status, body = self._request("POST", "/mail/trash", {"ids": [7, 8]})
+        self.assertEqual(status, 200)
+        assert body is not None
+        self.assertEqual(body["trashed"], 2)
+        command = self._wait_for_command()
+        self.assertEqual(command["command"], "messages.trash")
+        self.assertEqual(command["params"], {"ids": ["7", "8"]})
 
     # -- logging ------------------------------------------------------------
 

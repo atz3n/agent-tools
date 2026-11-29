@@ -34,9 +34,19 @@ The proxy therefore has two faces:
 
 - Thunderbird **153 or newer** on the machine running the proxy (the
   `messages.sendMessage` / `messages.saveMessage` APIs used here were added
-  in 153; older releases need the superseded `mailTasks` API family).
+  in 153; older releases need the superseded `mailTasks` API family). Sending
+  has a fallback: where `messages.sendMessage` is unavailable (it is gated by
+  the `messages.send` permission, which some builds' validators refuse), the
+  add-on sends through a compose window instead — the window flashes open and
+  closes itself once the message is away.
 - The proxy in Docker (like the other servers) — the add-on connects to the
   published loopback port `127.0.0.1:8090`.
+
+Thunderbird ships no machine-readable spec for its add-on APIs, so this repo
+keeps its own record: [`spec/thunderbird-api.md`](spec/thunderbird-api.md)
+documents every upstream call the bridge makes, the shapes it observed on a
+live Thunderbird, which of that is verified versus merely assumed, and the
+open questions. Read it before changing anything in `addon/`.
 
 ## Setup
 
@@ -89,8 +99,12 @@ The add-on source is in [`addon/`](addon/).
    `localhost` to `::1`, which the loopback-published proxy does not listen
    on, and the fetch then fails with `NetworkError`), the **add-on token**
    from `secrets/thunderbird-addon-token.txt` and the **response secret**
-   from `secrets/thunderbird-addon-secret.txt`. The toolbar badge shows `on`
-   when the bridge is connected.
+   from `secrets/thunderbird-addon-secret.txt`. The **command timeout**
+   (default 60 s) is the add-on-side hard deadline for one Thunderbird
+   operation — raise it if a slow provider (moves on rate-limited IMAP
+   providers run ~20-60 s) trips it. Its ceiling is 60 s on purpose, so the deadline always stays
+   below the proxy's `COMMAND_TIMEOUT` (75 s default) — see Configuration.
+   The toolbar badge shows `on` when the bridge is connected.
 
 ### Troubleshooting
 
@@ -103,6 +117,22 @@ The add-on source is in [`addon/`](addon/).
   the bridge works regardless of the permission-grant behaviour; preflight
   handling is logged as `OPTIONS <path> 204 ... preflight`. Other origins
   get no CORS at all, and the token gates every real request either way.
+- **`browser.folders.create is not a function`** (or `rename`/`delete`) —
+  Thunderbird silently strips WebExtension functions whose permission is not
+  granted. Folder management needs the **`accountsFolders`** permission (plus
+  `accountsRead`; `folders.delete` also uses `messagesDelete`), which older
+  bridge versions did not declare. Rebuild the xpi
+  (`./scripts/build-addon.sh`) and reinstall it — a reload of an old build is
+  not enough.
+- **`browser.messages.sendMessage is not a function`** on `POST /mail/send` —
+  the same silent-stripping symptom: `messages.sendMessage` is gated by the
+  **`messages.send`** permission (`compose`/`compose.send` do not unlock it).
+  Since 1.4.4 the manifest declares `messages.send` and the add-on also falls
+  back to the compose-window send (`compose.beginNew` + `compose.sendMessage`)
+  whenever the function is missing, so sending works either way. If the
+  *whole add-on* fails to install after a rebuild, the running Thunderbird
+  rejects the `messages.send` permission string — drop that one line from
+  `addon/manifest.json`, rebuild, and rely on the fallback.
 - **"proxy response signature invalid" in the add-on console** — the
   service answering the port did not sign its responses with your
   `THUNDERBIRD_ADDON_SECRET`. Either the secret differs between options
@@ -119,18 +149,30 @@ re-fetch them after a Thunderbird restart.
 | Method | Path | Command | Notes |
 |--------|------|---------|-------|
 | GET | `/status` | — | proxy-local: `connected`, `lastSeen`, `queued`, add-on info |
-| GET | `/accounts` | `accounts.list` | `?includeSubFolders=` |
+| GET | `/accounts` | `accounts.list` | list accounts (id, name, type); use `GET /folders?account=<id>` for folder trees |
 | GET | `/identities` | `identities.list` | `?account=<accountId>` (optional) — the ids for `identityId` when sending |
 | GET | `/folders` | `folders.list` | `?account=<accountId>` (required) |
+| POST | `/folders` | `folders.create` | `{"name":"Newsletter","parentFolderId":"<id>"}` — or `"account"`+`"folder"` (parent name/path); the two locators are mutually exclusive (`400` if both given) |
+| POST | `/folders/mark-read` | `folders.markRead` | `{"folderId":"<id>"}` (or `"account"`+`"folder"`) — marks the **whole folder** read; the only native set-level flag Thunderbird exposes, a selection of ids has none (`POST /mail/mark`) |
+| PATCH | `/folders/{folderId}` | `folders.update` | `{"name":"<new name>"}` (rename — ids are path-derived, so the id **changes**; the response carries the new one) |
+| DELETE | `/folders/{folderId}` | `folders.delete` | **only empty folders** — a folder that still holds messages, or whose sub-folders do, gets `502 folder is not empty` |
 | GET | `/mail/list` | `messages.list` | `?folderId=` or `?account=&folder=`; `?limit=` (≤200), `?offset=`; newest first |
 | GET | `/mail/search` | `messages.search` | at least one of `?subject=`, `?body=`, `?author=`, `?to=`, `?unread=`, `?account=`/folder scope; up to 500 results |
 | GET | `/mail/{id}` | `message.get` | header + body parts |
 | POST | `/mail/send` | `message.send` | `{"to":[...],"subject":...,"body":...,"cc"?,"bcc"?,"html"?,"identityId"?}` |
 | POST | `/mail/draft` | `message.draft` | same body, saved to the identity's Drafts |
-| PATCH | `/mail/{id}` | `message.update` | subset of `{"read":bool,"starred":bool,"tags":[...],"moveTo":"folderId"}` |
-| DELETE | `/mail/{id}` | `message.delete` | |
+| POST | `/mail/move` | `messages.move` | `{"ids":[...],"to":"<folderId>"}` — batch move (≤500 ids), one Thunderbird call for the whole selection. Moved messages get **new ids** in the destination folder — re-list before reusing them |
+| POST | `/mail/mark` | `messages.mark` | `{"ids":[...],"read"?:bool,"starred"?:bool}` — batch read/star via Thunderbird's set-level folder operations (through the bundled `mailBulk` experiment API): one call per folder holding messages, never one per message. No folder needed: ids resolve session-wide, each carrying its own folder. If any id is unknown (ids are per-session), nothing is marked and the error names the id. Tags stay per-message |
+| POST | `/mail/trash` | `messages.trash` | `{"ids":[...]}` — batch move to Trash; if any id is already in Trash, nothing is moved and the error names the id (a second delete would purge it) |
+| PATCH | `/mail/{id}` | `message.update` | subset of `{"read":bool,"starred":bool,"tags":[...],"moveTo":"folderId","junk":bool}` — `junk:true` marks as junk **and** moves to the account's Junk folder (like the UI's junk button; mark-only if no junk folder resolves, `movedToJunk` says); `junk` and `moveTo` are mutually exclusive (`400` — junk's own move would override `moveTo`) |
+| DELETE | `/mail/{id}` | `message.delete` | moves the message to the account's **Trash** — the proxy never deletes mail permanently (deleting a message that already sits in Trash is refused with `502`) |
 
-`HEAD` is supported on every GET path. Status codes: `400` invalid body
+`HEAD` is supported on every GET path. Folder ids in paths must be
+percent-encoded (they contain `/`, `:` and sometimes `[ ]`). Where a `folder`
+name is accepted, it must match the folder's exact **name** or exact **path**
+— the two can differ: some providers name the junk folder `Spam` while its
+path is `/Junk`, so `folder=Junk` finds nothing but `folder=Spam` and
+`folder=/Junk` both hit. Status codes: `400` invalid body
 (the error names the field), `401` bad token, `403` recipient outside
 `ALLOWED_SENDERS`, `404`/`405` whitelist, `502` the add-on reported a
 failure, `504` Thunderbird not connected or command timed out.
@@ -141,13 +183,36 @@ AUTH="Authorization: Bearer $TOKEN"
 
 curl -s -H "$AUTH" localhost:8090/status
 curl -s -H "$AUTH" localhost:8090/accounts
-curl -s -H "$AUTH" "localhost:8090/mail/list?account=acc1&folder=Inbox&limit=5"
+curl -s -H "$AUTH" "localhost:8090/mail/list?account=account4&folder=Inbox&limit=5"
 curl -s -H "$AUTH" localhost:8090/mail/<messageId>
 curl -s -H "$AUTH" -X POST localhost:8090/mail/send \
   -H "Content-Type: application/json" \
   -d '{"to":["someone@example.com"],"subject":"hi","body":"from the agent"}'
 curl -s -H "$AUTH" -X PATCH localhost:8090/mail/<messageId> \
   -H "Content-Type: application/json" -d '{"read":true}'
+
+# Batch operations — one Thunderbird/IMAP operation each. Only native bulk
+# paths are exposed: id arrays for move/trash, and the set-level folder
+# operations (markMessagesRead/markMessagesFlagged) for bulk read/star.
+# Tags have no native bulk path and stay per-message (PATCH).
+curl -s -H "$AUTH" -X POST localhost:8090/mail/move \
+  -H "Content-Type: application/json" -d '{"ids":[12,13,14],"to":"account4://INBOX/Newsletter"}'
+curl -s -H "$AUTH" -X POST localhost:8090/mail/mark \
+  -H "Content-Type: application/json" -d '{"ids":[12,13,14],"read":true}'
+curl -s -H "$AUTH" -X POST localhost:8090/mail/trash \
+  -H "Content-Type: application/json" -d '{"ids":[15,16]}'
+
+# Mark a whole folder read (set-level folder operation — distinct from the
+# /mail/mark bulk flag, which takes a selection of ids)
+curl -s -H "$AUTH" -X POST localhost:8090/folders/mark-read \
+  -H "Content-Type: application/json" -d '{"folderId":"account4://INBOX"}'
+
+# Folder management — create, rename, delete (empty folders only)
+curl -s -H "$AUTH" -X POST localhost:8090/folders \
+  -H "Content-Type: application/json" -d '{"name":"Newsletter","parentFolderId":"<parentFolderId>"}'
+curl -s -H "$AUTH" -X PATCH localhost:8090/folders/<folderId> \
+  -H "Content-Type: application/json" -d '{"name":"Archive"}'
+curl -s -H "$AUTH" -X DELETE localhost:8090/folders/<folderId>
 ```
 
 ## Configuration (env vars)
@@ -159,7 +224,7 @@ curl -s -H "$AUTH" -X PATCH localhost:8090/mail/<messageId> \
 | `THUNDERBIRD_PROXY_TOKEN` | — **required** | agent-face secret; startup exits without it |
 | `THUNDERBIRD_ADDON_TOKEN` | — **required** | add-on-face secret (separate so a leak on one face cannot use the other) |
 | `THUNDERBIRD_ADDON_SECRET` | — **required** | HMAC key for signing add-on-face responses (`X-Proxy-Proof`) |
-| `COMMAND_TIMEOUT` | `30` | seconds an agent request waits for the add-on |
+| `COMMAND_TIMEOUT` | `75` | seconds an agent request waits for the add-on — must stay above the add-on's command deadline (options page, default 60 s, capped at 60 s so it cannot outrun this default): set lower and the proxy 504s first, and the add-on's late result then arrives for an id the bridge no longer knows (`/addon/result` answers 404). Sized for rate-limited IMAP providers, where a single move measured ~21 s |
 | `ALLOWED_SENDERS` | *(any)* | comma-separated recipient allowlist for send/draft |
 
 The three secrets live in `secrets/*.txt` (gitignored) and are loaded by
@@ -177,10 +242,11 @@ The Python suite covers the endpoint whitelist and command mapping, body
 validation, config loading and mandatory-token startup check, the bridge
 (queue → poll → result correlation, timeouts, disconnect), and a live-socket
 HTTP pass against a fake add-on (token gate, 404/405, 504, end-to-end
-round-trips). The add-on dispatcher (`addon/commands.js`) has its own node
-tests under `addon/__test__/` (the plain script is loaded in a `vm` with a
-stubbed `browser`); `test-project.sh` runs both suites and skips the node
-ones loudly when node is unavailable. `addon/__test__/` is dev-only —
+round-trips). The add-on dispatcher (`addon/commands.js`) and the `mailBulk`
+experiment API (`addon/bulk/api.js`) have their own node tests under
+`addon/__test__/` (the plain scripts are loaded in a `vm` with a stubbed
+`browser` / extension context); `test-project.sh` runs both suites and skips
+the node ones loudly when node is unavailable. `addon/__test__/` is dev-only —
 `scripts/build-addon.sh` excludes it (and any dotfile or previous archive)
 from the xpi it writes to `dist/`.
 
@@ -201,16 +267,59 @@ from the xpi it writes to `dist/`.
 - Nothing is persisted: commands and results only live in the in-memory
   queue; no message content touches disk.
 - The add-on executes only the closed command set with checked parameters.
+- **Experiment API for bulk flags**: the WebExtension API has no set-level
+  flag update for a *selection* of messages (whole-folder `folders.markAsRead`
+  is the only native exception), so bulk read/star is the one operation that
+  runs outside it.
+  It lives in a dedicated `mailBulk` experiment API (`bulk/`) whose parent
+  script has the chrome-side access the sandboxed background page lacks; it
+  calls exactly two folder methods
+  (`markMessagesRead`/`markMessagesFlagged`, the ones Thunderbird's own UI
+  uses) and nothing else. Message ids resolve through the extension's own
+  message manager — the same lookup a single `PATCH /mail/{id}` uses — so
+  bulk and single flagging address messages identically. Everything else,
+  including all reads and deletes, stays on the permission-gated
+  WebExtension APIs.
+- **Mail is never destroyed.** `message.delete` always moves to Trash
+  (options `{ deletePermanently: false }`, never omitted-to-true or set)
+  and refuses messages already in a trash-type folder — and fails closed,
+  refusing the delete when trash membership cannot be determined (the
+  header's folder is resolved via `folders.query` first). `folders.delete`
+  refuses folders whose own or nested subtree still holds messages (the
+  subtree is derived from folder paths, so it does not depend on how
+  `getSubFolders` shapes its result), so no command can permanently delete
+  mail.
 - Set `ALLOWED_SENDERS` if agents should only mail known addresses.
 
 ## Known limitations
 
+- **Deleting folders on IMAP accounts is broken upstream in current
+  Thunderbird** ([bug 2013929](https://bugzilla.mozilla.org/show_bug.cgi?id=2013929)):
+  the proxy reports a clean `502`, and on some providers the folder is often
+  moved to Trash server-side even though Thunderbird reports failure. Deletion
+  works on Local Folders; the empty-folder guard always runs first, so nothing
+  with mail in it (or in its sub-folders) is ever removed.
+- A folder rename can hang inside Thunderbird on server-side name conflicts
+  (observed with providers that rename on the server). The add-on pre-checks
+  sibling collisions and aborts any command that exceeds its deadline (options
+  page, default and maximum 60 s), so the bridge survives — the agent gets a
+  timeout error instead of a silent wedge. The abort does not release the wedge
+  itself: the parked Thunderbird prompt survives it, so further folder
+  commands keep timing out (and the proxy keeps 504/502-ing them) until the
+  user dismisses the prompt in Thunderbird. Keep `COMMAND_TIMEOUT` above the
+  add-on deadline — below it the proxy times out first and the add-on's late
+  result lands on an already-popped command.
+- **Moves re-key message ids and can outlive their timeout.** Session
+  message ids are per-folder: after a move the message has a new id in the
+  destination folder, so agents must re-list before touching a message they
+  just moved. And moves on rate-limited providers are slow (~20-60 s, worse
+  under throttling): a `504` from the proxy does not mean the move failed — the
+  server-side move often still completes after the timeout. Re-list both folders before
+  retrying rather than blind-retrying the move.
 - One add-on instance: a second `hello` (e.g. Thunderbird on two machines
   against one proxy) replaces the first.
 - If Thunderbird goes down mid-command, the waiting request fails with the
   command timeout; commands queued while disconnected are refused at once.
-- On builds where `messages.sendMessage` cannot be unlocked (the documented
-  `messages.send` permission is rejected by the manifest validator), sending
-  falls back to `compose.beginNew` + `compose.sendMessage` — a compose window
-  briefly opens and closes itself after the send.
-- Thunderbird < 153 is not supported by the current API handlers.
+- Thunderbird < 153 is not supported: the add-on targets the current
+  MailExtensions APIs only — no legacy fallbacks are kept, so older builds
+  fail loudly rather than differently.

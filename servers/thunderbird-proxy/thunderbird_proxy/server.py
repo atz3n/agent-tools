@@ -148,12 +148,53 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             if blocked:
                 self._reject(403, f"recipient not allowed: {blocked}", method)
                 return
+        elif endpoint.command == "messages.search":
+            _, error = whitelist.validate_search_params(params)
+            if error:
+                self._reject(400, error, method)
+                return
         elif endpoint.command == "message.update":
             update_params, error = whitelist.validate_update_body(payload)
             if update_params is None:
                 self._reject(400, error, method)
                 return
             params.update(update_params)
+        elif endpoint.command == "messages.move":
+            move_params, error = whitelist.validate_move_body(payload)
+            if move_params is None:
+                self._reject(400, error, method)
+                return
+            params.update(move_params)
+        elif endpoint.command == "messages.mark":
+            mark_params, error = whitelist.validate_mark_body(payload)
+            if mark_params is None:
+                self._reject(400, error, method)
+                return
+            params.update(mark_params)
+        elif endpoint.command == "messages.trash":
+            trash_params, error = whitelist.validate_trash_body(payload)
+            if trash_params is None:
+                self._reject(400, error, method)
+                return
+            params.update(trash_params)
+        elif endpoint.command == "folders.markRead":
+            read_params, error = whitelist.validate_folder_read_body(payload)
+            if read_params is None:
+                self._reject(400, error, method)
+                return
+            params.update(read_params)
+        elif endpoint.command == "folders.create":
+            folder_params, error = whitelist.validate_folder_create_body(payload)
+            if folder_params is None:
+                self._reject(400, error, method)
+                return
+            params.update(folder_params)
+        elif endpoint.command == "folders.update":
+            folder_params, error = whitelist.validate_folder_update_body(payload)
+            if folder_params is None:
+                self._reject(400, error, method)
+                return
+            params.update(folder_params)
 
         try:
             result = bridge.submit(endpoint.command, params)

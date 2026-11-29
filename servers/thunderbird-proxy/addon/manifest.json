@@ -2,7 +2,7 @@
     "manifest_version": 2,
     "name": "Thunderbird Proxy Bridge",
     "description": "Bridges the local thunderbird-proxy command queue to Thunderbird's mail APIs so agents can read, search, organize and send mail through the proxy.",
-    "version": "1.0.0",
+    "version": "1.4.4",
     "author": "agent-tools",
     "browser_specific_settings": {
         "gecko": {
@@ -28,13 +28,25 @@
     "browser_action": {
         "default_title": "thunderbird-proxy bridge"
     },
+    "experiment_apis": {
+        "mailBulk": {
+            "schema": "bulk/schema.json",
+            "parent": {
+                "scopes": ["addon_parent"],
+                "paths": [["mailBulk"]],
+                "script": "bulk/api.js"
+            }
+        }
+    },
     "permissions": [
         "accountsRead",
+        "accountsFolders",
         "messagesRead",
         "messagesUpdate",
         "messagesMove",
         "messagesDelete",
         "messages.save",
+        "messages.send",
         "compose",
         "compose.send",
         "storage",

@@ -1,7 +1,7 @@
 ---
 disable-model-invocation: true
 name: thunderbird-mail
-description: Manage email through the local thunderbird-proxy on port 8090 — list accounts and folders, read, search, flag, move, delete, draft, and send messages via your Thunderbird installation.
+description: Manage email through the local thunderbird-proxy on port 8090 — list accounts, create/rename/delete folders, read, search, flag, move, trash, draft, and send messages via your Thunderbird installation.
 ---
 
 This skill provides instructions for calling the thunderbird-proxy via REST. The proxy runs on `localhost:8090` and executes every operation inside Thunderbird through its bridge add-on — mail accounts and credentials stay in Thunderbird, you only see JSON.
@@ -51,7 +51,9 @@ curl -s -H "$AUTH" "$PROXY/folders?account=<accountId>"       # folders of one a
 ## List, Read, Search
 
 ```bash
-# Newest 10 of a folder (by id, or by account + folder name)
+# Newest 10 of a folder (by id, or by account + folder — the folder must match
+# the folder's exact name or exact path; they can differ, e.g. a folder named
+# "Spam" whose path is "/Junk")
 curl -s -H "$AUTH" "$PROXY/mail/list?folderId=<folderId>&limit=10"
 curl -s -H "$AUTH" "$PROXY/mail/list?account=<accountId>&folder=Inbox&limit=10"
 
@@ -74,8 +76,89 @@ curl -s -H "$AUTH" -X PATCH "$PROXY/mail/<messageId>" \
   -H "Content-Type: application/json" -d '{"read": true}'
 # also: {"starred": true}, {"tags": ["work"]}, {"moveTo": "<folderId>"}
 
+# Mark as spam — marks junk and moves the message to the account's Junk
+# folder (on providers that classify by folder, this is what trains the spam
+# filter); the response's movedToJunk says where it went (false = marked only).
+# junk and moveTo are mutually exclusive (400) — junk moves the message itself.
+curl -s -H "$AUTH" -X PATCH "$PROXY/mail/<messageId>" \
+  -H "Content-Type: application/json" -d '{"junk": true}'
+
+# Batch move — one Thunderbird/IMAP call for the whole list (≤500 ids).
+# Always prefer this over PATCH+moveTo per message when sorting many mails.
+curl -s -H "$AUTH" -X POST "$PROXY/mail/move" \
+  -H "Content-Type: application/json" \
+  -d '{"ids":[12,13,14],"to":"<folderId>"}'
+
+# Batch flag — read/star for many messages in one call (one set-level
+# Thunderbird call per folder involved, not one per message); no folder
+# needed, ids resolve session-wide. If any id is unknown — e.g. Thunderbird
+# restarted since you listed — nothing is marked and the error names the id:
+# re-list and retry.
+curl -s -H "$AUTH" -X POST "$PROXY/mail/mark" \
+  -H "Content-Type: application/json" \
+  -d '{"ids":[12,13,14],"read":true}'
+
+# Batch trash — moves to the account's Trash in one call; if any listed id
+# is already in Trash, nothing is moved and the error names that id (a
+# second delete would purge it).
+curl -s -H "$AUTH" -X POST "$PROXY/mail/trash" \
+  -H "Content-Type: application/json" -d '{"ids":[15,16]}'
+
+# Mark the whole folder read in one call (browser.folders.markAsRead).
+# This is the native whole-folder operation, distinct from POST /mail/mark,
+# which uses the bundled mailBulk experiment API to flag a selection of ids
+# folder-by-folder.
+curl -s -H "$AUTH" -X POST "$PROXY/folders/mark-read" \
+  -H "Content-Type: application/json" -d '{"folderId":"<folderId>"}'
+
+# Delete one message — moves it to Trash; mail is never permanently deleted.
 curl -s -H "$AUTH" -X DELETE "$PROXY/mail/<messageId>"
 ```
+
+Batch endpoints cover what Thunderbird can do in bulk natively: id arrays
+for move/trash, set-level folder operations for bulk read/star, and
+whole-folder `mark-read`. Tags are the one flag without a bulk path —
+per-message PATCH only; if you must tag many, loop and tell the user it
+will be slow. Message ids do not survive a move: the message gets a new id
+in the destination folder — re-list before any follow-up operation on
+messages you just moved. Moves on rate-limited IMAP providers are slow (~20-60 s);
+expect them to take seconds, not milliseconds. A `504` timeout on
+a move does **not** mean it failed — the server-side move often still
+completes after the proxy gave up. Never blind-retry a timed-out move:
+re-list the source and destination folders first and act on what you find.
+
+## Manage Folders
+
+```bash
+# Create a sub-folder — parent by id, or by account + parent name/path
+# (case-insensitive name matching, so "INBOX" finds a folder named Inbox)
+curl -s -H "$AUTH" -X POST "$PROXY/folders" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Newsletter","parentFolderId":"<parentFolderId>"}'
+curl -s -H "$AUTH" -X POST "$PROXY/folders" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Newsletter","account":"<accountId>","folder":"INBOX"}'
+
+# Rename — folder ids are path-derived and CHANGE on rename: take the new
+# id from the response (folder.id). Renaming onto an existing sibling name
+# is refused (502 "a folder already exists there").
+curl -s -H "$AUTH" -X PATCH "$PROXY/folders/<folderId>" \
+  -H "Content-Type: application/json" -d '{"name":"Archive"}'
+
+# Delete — only empty folders; a folder that still holds messages, or whose
+# sub-folders do, gets 502 "folder is not empty" (move or trash them first).
+curl -s -H "$AUTH" -X DELETE "$PROXY/folders/<folderId>"
+```
+
+Percent-encode the whole folder id in the path (ids contain `/`, `:` and
+sometimes `[ ]`, e.g. `account4%3A%2F%2FINBOX`); folder names must not
+contain `/`.
+
+**Known limitation:** deleting folders on IMAP accounts currently fails
+inside Thunderbird itself (upstream bug 2013929) — the proxy reports a clean
+`502` and nothing is lost (the provider may even have moved the folder to
+Trash server-side). Deletion works on Local Folders. Do not retry an IMAP folder
+delete; report it to the user instead.
 
 ## Send and Draft
 
@@ -101,5 +184,6 @@ unknown recipients return `403` with the address named.
 
 All failures return `{"error": "..."}`: `400` invalid body (names the field),
 `401` bad token, `403` recipient not allowed, `404`/`405` endpoint not
-allowed, `502` Thunderbird reported a failure (e.g. folder not found),
+allowed, `502` Thunderbird reported a failure (e.g. folder not found,
+folder not empty, rename collision, IMAP folder delete — upstream bug),
 `504` add-on disconnected or command timed out.

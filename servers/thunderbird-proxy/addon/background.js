@@ -5,7 +5,39 @@
 // valid X-Proxy-Proof signature (see proxyauth.js) before we act on it.
 /* global browser, randomNonce, proofValid */
 
-const DEFAULTS = { proxyUrl: "http://127.0.0.1:8090", token: "", responseSecret: "" };
+const DEFAULTS = { proxyUrl: "http://127.0.0.1:8090", token: "", responseSecret: "", commandTimeoutSec: 60 };
+
+// A Thunderbird API call can hang forever (e.g. a rename onto a conflicting
+// name parks on a prompt) — report the command as failed instead of letting
+// one wedged call silence the whole bridge. The budget is configurable on
+// the options page and capped at 60 s, below the proxy's COMMAND_TIMEOUT
+// default (75 s), so the add-on always reports first and a late result never
+// lands on a cleared bridge. IMAP moves measure ~20-60 s on rate-limited
+// providers, which the
+// default of 60 s clears; a longer deadline would only move the timeout to
+// the proxy, so raising the ceiling means raising COMMAND_TIMEOUT with it.
+const TIMEOUT_LIMITS = { min: 5, max: 60, fallback: 60 };
+
+function commandDeadlineMs() {
+  const raw = Number(settings.commandTimeoutSec);
+  const sec = Number.isFinite(raw) ? Math.min(Math.max(raw, TIMEOUT_LIMITS.min), TIMEOUT_LIMITS.max) : TIMEOUT_LIMITS.fallback;
+  return sec * 1000;
+}
+
+async function withDeadline(name, promise) {
+  let timer;
+  const ms = commandDeadlineMs();
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`${name} did not complete within ${ms / 1000}s`)), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 let settings = { ...DEFAULTS };
 let backoffMs = 1000;
@@ -69,7 +101,7 @@ async function register() {
 async function execute(command) {
   const result = { id: command.id, ok: true };
   try {
-    result.data = await ProxyCommands.run(command.command, command.params || {});
+    result.data = await withDeadline(command.command, ProxyCommands.run(command.command, command.params || {}));
   } catch (error) {
     result.ok = false;
     result.error = String((error && error.message) || error);
