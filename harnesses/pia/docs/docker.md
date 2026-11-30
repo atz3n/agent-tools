@@ -33,7 +33,7 @@ to mount: `docker` calls simply fail, which is the fully-contained mode.
 |---|---|
 | (name) | `--name pia-<name>` (prefix auto-added; `pia-keep-*` containers are never removed by `pia clean`) |
 | `-m <dir>` | `-v <resolved-dir>:/workspace` |
-| `--ssh` | host SSH agent socket mounted read-only |
+| `--ssh` | `-v $SSH_AUTH_SOCK:/tmp/ssh-agent.sock` + `-e SSH_AUTH_SOCK=/tmp/ssh-agent.sock` (never `:ro` — connecting to a unix socket needs write access to it) |
 | `--docker` / `--docker-dev` | `--net container:NAME-dind` + `-e DOCKER_HOST=tcp://127.0.0.1:2375`, no socket mount |
 | `--docker-full` | `-v <DOCKER_SOCKET>:/var/run/docker.sock` |
 | `-e NAME[=value]` | label: `pia.user-env=<specs, \x1f-joined>` (only when `-e` is used) — the `pia restart` env carry-over source; bare `NAME` specs re-resolve against the host on recreate |
@@ -457,6 +457,44 @@ exactly:
   shared netns, so `pia monitor` / `pia urls` show it — unlike a raw
   socket, which hides everything.
 
+### SSH agent forwarding is a mount, not a tunnel
+
+A unix socket file is a door; `ssh-agent` is whoever stands behind it. The bind
+mount joins the container's door to the host's door **object** (inode), not to
+the path — so it silently outlives the agent. When the host agent restarts, its
+socket file is replaced and the container keeps the old one: `ls` still shows
+`/tmp/ssh-agent.sock`, and every `connect()` on it is refused. Nothing inside
+the container can repair that, and checking that the file exists (`-S`) is not
+evidence of anything — the only check that means anything is a knock.
+
+So `pia` knocks (`ssh-add -l`, time-bounded: a wedged agent makes `ssh-add`
+hang forever, which would otherwise wedge `pia run`):
+
+| When | What `pia` does |
+|---|---|
+| creating a container with `--ssh` | mounts the socket, then warns if no agent answers it — a file with nobody behind it is still mounted, so a later re-bind stays possible |
+| `run`/`resume`/`restart`/`ask` handing a container to a session | asks the **container** whether its forwarded socket answers (only the container can tell: when the agent restarts under the *same* path, the path looks healthy from the host while the mount holds the old socket) and says so before the session starts |
+| `run NAME --ssh` on a container created without `--ssh` | says the flag cannot be honored — Docker cannot add a mount to an existing container |
+| `restart NAME --ssh` finds a dead forward | counts it as a changed flag, taking the existing recreate path (which carries the pi conversation over) — but only when a live agent exists to point at, because a recreate otherwise mounts the same corpse |
+
+The one thing no container-side action can fix is a **host** `SSH_AUTH_SOCK`
+that already points at a dead socket: the recreate re-reads that path and
+mounts whatever is there, alive or not. That is why the warning tells you to
+check the host first.
+
+The permanent cure is a host endpoint **owned by a supervisor instead of by the
+agent**, so the socket survives every agent restart and a plain bind mount
+stops being fragile:
+
+- **Docker Desktop** already ships one: `/run/host-services/ssh-auth.sock` — a
+  socket the desktop runtime owns and re-resolves, which is why `--ssh` "just
+  works" for many macOS users and breaks on Linux.
+- **Linux**: `SSH_AUTH_SOCK=/run/user/$UID/gnupg/S.gpg-agent.ssh` with GnuPG's
+  systemd *user socket units* — the listening socket belongs to systemd, not to
+  `gpg-agent`, so restarting the agent never changes the door. (OpenSSH's own
+  `ssh-agent` creates its socket itself and does not support socket activation,
+  so its path is only as stable as the process behind it.)
+
 ---
 
 ## 8. Threat model
@@ -594,11 +632,19 @@ install, from a client holding **nothing but the daemon's TCP API**:
 | Files left in the workspace are root-owned | Nested containers write as root (no userns remap). `sudo chown -R` or keep build output out of the bind |
 | `pia run NAME --docker` warns "created with a different --docker mode" | `--docker` is a creation-time option; the existing container keeps its baked-in mode. `pia restart NAME` with the wanted `--docker*` flag to change it |
 | Session's docker **and** network die mid-session; daemon shows `exited` | Guard kill switch (daemon-side mount refusal) — by design terminal for the session. `pia dindlog NAME` shows why; recover BOTH halves in order: `docker start pia-NAME-dind && docker restart pia-NAME` (one-command `pia revive` planned) |
+| `ssh-add -l` in the container: `Error connecting to agent: Connection refused`, but `/tmp/ssh-agent.sock` exists | The mount holds the socket inode from creation time and the agent behind it is gone (issue #18). `pia restart NAME --ssh` re-binds it (conversation carried over, container filesystem reset) — and only if the host agent is alive: check `SSH_AUTH_SOCK=$SSH_AUTH_SOCK ssh-add -l` on the host first |
+| `pia` warns `No ssh-agent answers <path>` | The host `SSH_AUTH_SOCK` points at a leftover socket file (previous ssh session, reloaded remote window, restarted agent). Start/reconnect an agent, or point `SSH_AUTH_SOCK` at the live one, then `pia restart NAME --ssh` |
+| `run NAME --ssh` warns `--ssh cannot be applied to it` | The container was created without the socket and Docker cannot add a mount afterwards. `pia restart NAME --ssh` re-creates it with one |
 
 ---
 
 ## 11. Follow-ups
 
+- **SSH forwarding by bridge instead of mount**: planned; a disposable sidecar
+  container holding the fragile mount and re-resolving the agent path per
+  connection, so an agent restart is absorbed with no action and the repair
+  never touches the agent container's filesystem. Detection is in place
+  (issue #18); the bridge is the fix.
 - **User-namespace remapping** for the daemon: planned; would make
   nested root *not* be real root (root-owned workspace files, weaker DAC
   reach).
