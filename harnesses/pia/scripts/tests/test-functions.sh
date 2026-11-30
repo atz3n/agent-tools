@@ -1614,3 +1614,341 @@ else
     echo -e "  ${GREEN}PASS${NC}: no bash 4+ builtins/expansions in pia.sh (mapfile, namerefs, case conversion)"
     PASS=$((PASS + 1))
 fi
+
+# =============================================================================
+# SECTION 19: SSH agent forwarding health (issue #18)
+# =============================================================================
+echo ""
+echo -e "${YELLOW}=== SECTION 19: SSH agent forwarding health (issue #18) ===${NC}"
+
+eval "$(sed -n '/^run_bounded/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^ssh_agent_alive/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^container_ssh_mount/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^ssh_forward_alive/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^ssh_needs_rebind/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^warn_ssh_forward/,/^}/p' "$AGENTS")"
+
+# --- run_bounded ---
+
+# A command that overruns its bound must not hang the CLI: 'ssh-add -l' against
+# a socket that listens but never accepts returns NEVER (measured), so an
+# unbounded probe would wedge 'pia run' on a wedged agent.
+start=$(date +%s)
+run_bounded 1 sleep 20 >/dev/null 2>&1
+rc=$?
+elapsed=$(( $(date +%s) - start ))
+if [ "$rc" -ne 0 ] && [ "$elapsed" -le 5 ]; then
+    TOTAL=$((TOTAL + 1))
+    echo -e "  ${GREEN}PASS${NC}: run_bounded bounds a hanging command (rc=$rc after ${elapsed}s)"
+    PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1))
+    echo -e "  ${RED}FAIL${NC}: run_bounded should kill a hanging command (rc=$rc after ${elapsed}s)"
+    FAIL=$((FAIL + 1))
+fi
+
+run_bounded 5 true >/dev/null 2>&1; rc_true=$?
+run_bounded 5 false >/dev/null 2>&1; rc_false=$?
+if [ "$rc_true" -eq 0 ] && [ "$rc_false" -ne 0 ]; then
+    TOTAL=$((TOTAL + 1))
+    echo -e "  ${GREEN}PASS${NC}: run_bounded passes the command's own exit code through"
+    PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1))
+    echo -e "  ${RED}FAIL${NC}: run_bounded must preserve exit codes (true=$rc_true false=$rc_false)"
+    FAIL=$((FAIL + 1))
+fi
+
+# --- ssh_agent_alive: the knock, not the door ---
+
+# A socket FILE can outlive the agent that made it; the only check that means
+# anything is whether something answers.
+ssh_probe_dead() {
+    local desc="$1" sock="$2"
+    TOTAL=$((TOTAL + 1))
+    if ssh_agent_alive "$sock"; then
+        echo -e "  ${RED}FAIL${NC}: $desc (probe says alive)"
+        FAIL=$((FAIL + 1))
+    else
+        echo -e "  ${GREEN}PASS${NC}: $desc"
+        PASS=$((PASS + 1))
+    fi
+}
+
+ssh_probe_dead "ssh_agent_alive: missing socket path is dead" "/tmp/pia-no-such-socket-$$"
+: > "/tmp/pia-not-a-socket-$$"
+ssh_probe_dead "ssh_agent_alive: a regular file is dead" "/tmp/pia-not-a-socket-$$"
+rm -f "/tmp/pia-not-a-socket-$$"
+ssh_probe_dead "ssh_agent_alive: empty argument is dead" ""
+
+if command -v ssh-agent > /dev/null 2>&1; then
+    SSH_TEST_AGENT_SOCK="/tmp/pia-test-agent-$$"
+    rm -f "$SSH_TEST_AGENT_SOCK"
+    ssh-agent -a "$SSH_TEST_AGENT_SOCK" -D >/dev/null 2>&1 &
+    SSH_TEST_AGENT_PID=$!
+    waited=0
+    while [ ! -S "$SSH_TEST_AGENT_SOCK" ] && [ "$waited" -lt 20 ]; do
+        sleep 0.1; waited=$((waited + 1))
+    done
+    TOTAL=$((TOTAL + 1))
+    if [ -S "$SSH_TEST_AGENT_SOCK" ] && ssh_agent_alive "$SSH_TEST_AGENT_SOCK"; then
+        echo -e "  ${GREEN}PASS${NC}: ssh_agent_alive: a real agent answers, empty key list and all"
+        PASS=$((PASS + 1))
+    else
+        echo -e "  ${RED}FAIL${NC}: ssh_agent_alive should accept a live agent (empty key list)"
+        FAIL=$((FAIL + 1))
+    fi
+
+    # The probe must be bounded: a listener that never accepts makes ssh-add
+    # block forever, which is the wedged-agent case, not a live agent.
+    if command -v python3 > /dev/null 2>&1; then
+        SSH_WEDGE_SOCK="/tmp/pia-test-wedge-$$"
+        rm -f "$SSH_WEDGE_SOCK"
+        python3 -c "
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1]); s.listen(1); time.sleep(120)
+" "$SSH_WEDGE_SOCK" &
+        SSH_WEDGE_PID=$!
+        waited=0
+        while [ ! -S "$SSH_WEDGE_SOCK" ] && [ "$waited" -lt 20 ]; do
+            sleep 0.1; waited=$((waited + 1))
+        done
+        start=$(date +%s)
+        ssh_agent_alive "$SSH_WEDGE_SOCK"; rc=$?
+        elapsed=$(( $(date +%s) - start ))
+        TOTAL=$((TOTAL + 1))
+        if [ "$rc" -ne 0 ] && [ "$elapsed" -le 5 ]; then
+            echo -e "  ${GREEN}PASS${NC}: ssh_agent_alive: a wedged listener is dead, bounded (${elapsed}s)"
+            PASS=$((PASS + 1))
+        else
+            echo -e "  ${RED}FAIL${NC}: wedged listener must be reported dead quickly (rc=$rc, ${elapsed}s)"
+            FAIL=$((FAIL + 1))
+        fi
+        kill "$SSH_WEDGE_PID" 2>/dev/null || true
+        rm -f "$SSH_WEDGE_SOCK"
+    fi
+
+    # The socket argument is authoritative: SSH_AUTH_SOCK may well be the stale
+    # socket being probed, so a good path must win over a bad environment.
+    TOTAL=$((TOTAL + 1))
+    if SSH_AUTH_SOCK="/tmp/pia-stale-env-$$" ssh_agent_alive "$SSH_TEST_AGENT_SOCK"; then
+        echo -e "  ${GREEN}PASS${NC}: ssh_agent_alive probes the given socket, not SSH_AUTH_SOCK"
+        PASS=$((PASS + 1))
+    else
+        echo -e "  ${RED}FAIL${NC}: ssh_agent_alive ignored its socket argument"
+        FAIL=$((FAIL + 1))
+    fi
+
+    kill "$SSH_TEST_AGENT_PID" 2>/dev/null || true
+    rm -f "$SSH_TEST_AGENT_SOCK"
+else
+    echo -e "  ${YELLOW}SKIP${NC}: ssh-agent not installed — live-agent probes not tested"
+fi
+
+# --- container_ssh_mount (stubbed docker) ---
+
+docker() { echo "/run/user/1000/keyring/ssh"; }
+mount_src="$(container_ssh_mount "pia-fake")"
+unset -f docker
+assert_output_contains "/run/user/1000/keyring/ssh" "$mount_src" \
+    "container_ssh_mount returns the host path the container was created with"
+
+docker() { return 1; }
+mount_src="$(container_ssh_mount "pia-missing")"
+unset -f docker
+TOTAL=$((TOTAL + 1))
+if [ -z "$mount_src" ]; then
+    echo -e "  ${GREEN}PASS${NC}: container_ssh_mount is empty for a container without the mount"
+    PASS=$((PASS + 1))
+else
+    echo -e "  ${RED}FAIL${NC}: container_ssh_mount should be empty (got '$mount_src')"
+    FAIL=$((FAIL + 1))
+fi
+
+# --- ssh_forward_alive (stubbed docker + container_is_running) ---
+
+container_is_running() { return 0; }
+# 'timeout' would exec the docker BINARY, hiding the stub — shadow it too.
+timeout() { shift; "$@"; }
+gtimeout() { shift; "$@"; }
+
+docker() {
+    # 'docker exec' passes ssh-add's own exit status through — the probe has to
+    # read that status, not just the text.
+    case "$*" in
+        *pia-no-sshadd*) echo "sh: ssh-add: not found"; echo pia-no-ssh-add; return 0 ;;
+        *pia-empty-agent*) echo "The agent has no identities."; return 1 ;;
+        *pia-not-an-agent*) echo "error fetching identities: communication with agent failed"; return 1 ;;
+        *pia-stale*) echo "Error connecting to agent: Connection refused"; return 2 ;;
+    esac
+    return 0
+}
+TOTAL=$((TOTAL + 1))
+if ssh_forward_alive "pia-empty-agent"; then
+    echo -e "  ${GREEN}PASS${NC}: ssh_forward_alive: an empty agent inside the container is alive"
+    PASS=$((PASS + 1))
+else
+    echo -e "  ${RED}FAIL${NC}: an empty agent is a live agent"
+    FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if ssh_forward_alive "pia-no-sshadd"; then
+    echo -e "  ${GREEN}PASS${NC}: ssh_forward_alive: an image without ssh-add is not called dead"
+    PASS=$((PASS + 1))
+else
+    echo -e "  ${RED}FAIL${NC}: silence from an image without ssh-add must not be reported as dead"
+    FAIL=$((FAIL + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if ssh_forward_alive "pia-stale"; then
+    echo -e "  ${RED}FAIL${NC}: a refused socket inside the container must be reported dead"
+    FAIL=$((FAIL + 1))
+else
+    echo -e "  ${GREEN}PASS${NC}: ssh_forward_alive: the stale-mount case (refused) is dead"
+    PASS=$((PASS + 1))
+fi
+TOTAL=$((TOTAL + 1))
+if ssh_forward_alive "pia-not-an-agent"; then
+    echo -e "  ${RED}FAIL${NC}: a socket that is not an agent must be reported dead"
+    FAIL=$((FAIL + 1))
+else
+    echo -e "  ${GREEN}PASS${NC}: ssh_forward_alive: something else behind the socket is dead"
+    PASS=$((PASS + 1))
+fi
+
+container_is_running() { return 1; }
+TOTAL=$((TOTAL + 1))
+if ssh_forward_alive "pia-stopped"; then
+    echo -e "  ${GREEN}PASS${NC}: ssh_forward_alive: a stopped container cannot be probed, so it is not dead"
+    PASS=$((PASS + 1))
+else
+    echo -e "  ${RED}FAIL${NC}: a stopped container must not be reported as a dead forward"
+    FAIL=$((FAIL + 1))
+fi
+unset -f docker timeout gtimeout
+# The test shell shares one namespace across modules: put back the real
+# container_is_running that earlier sections extracted, so later modules keep it.
+unset -f container_is_running
+eval "$(sed -n '/^container_is_running/,/^}/p' "$AGENTS")"
+
+# --- ssh_needs_rebind: the only repair is a recreate, so only ask for one when it helps ---
+
+stub_ssh_case() {
+    local stub_src="$1" src_alive="$2" running="$3" forward_alive="$4" env_alive="$5"
+    # NB: the stub's variable must not collide with ssh_needs_rebind's own
+    # 'local src' — bash scoping is dynamic, so the stub would otherwise read
+    # the callee's empty variable instead of the fixture's path.
+    container_ssh_mount() { printf '%s\n' "$stub_src"; }
+    ssh_agent_alive() {
+        case "$1" in
+            "$stub_src") [ "$src_alive" = yes ] ;;
+            *) [ "$env_alive" = yes ] ;;
+        esac
+    }
+    container_is_running() { [ "$running" = yes ]; }
+    ssh_forward_alive() { [ "$forward_alive" = yes ]; }
+    SSH_AUTH_SOCK="/run/user/1000/other-agent"
+    if ssh_needs_rebind "pia-fake"; then echo rebind; else echo keep; fi
+    unset -f container_ssh_mount ssh_agent_alive container_is_running ssh_forward_alive
+}
+
+assert_output_contains "rebind" "$(stub_ssh_case /run/user/1000/gone/ssh no no yes yes)" \
+    "ssh_needs_rebind: mounted socket gone, host agent live -> recreate"
+assert_output_contains "keep" "$(stub_ssh_case /run/user/1000/gone/ssh no no yes no)" \
+    "ssh_needs_rebind: no live agent anywhere -> recreating would mount the same corpse"
+assert_output_contains "rebind" "$(stub_ssh_case /run/user/1000/keyring/ssh yes yes no yes)" \
+    "ssh_needs_rebind: running container whose forward refuses -> recreate (same-path agent restart)"
+assert_output_contains "keep" "$(stub_ssh_case /run/user/1000/keyring/ssh yes yes yes yes)" \
+    "ssh_needs_rebind: forward answers -> keep the container (and its filesystem)"
+assert_output_contains "keep" "$(stub_ssh_case /run/user/1000/keyring/ssh yes no yes yes)" \
+    "ssh_needs_rebind: stopped container with a live mount path -> no filesystem reset on a guess"
+assert_output_contains "keep" "$(stub_ssh_case '' no no yes yes)" \
+    "ssh_needs_rebind: a container with no SSH mount needs no re-bind"
+
+# --- warn_ssh_forward names the remedy, not just the symptom ---
+
+container_ssh_mount() { printf '/run/user/1000/keyring/ssh\n'; }
+ssh_forward_alive() { return 1; }
+output=$(warn_ssh_forward "pia-proj" 2>&1 1>/dev/null)
+unset -f container_ssh_mount ssh_forward_alive
+assert_output_contains "not answering" "$output" "warn_ssh_forward says the forward is dead"
+assert_output_contains "pia restart pia-proj --ssh" "$output" "warn_ssh_forward gives the re-bind command"
+
+container_ssh_mount() { printf '\n'; }
+output=$(warn_ssh_forward "pia-proj" 2>&1 1>/dev/null)
+unset -f container_ssh_mount
+TOTAL=$((TOTAL + 1))
+if [ -z "$output" ]; then
+    echo -e "  ${GREEN}PASS${NC}: warn_ssh_forward stays quiet for a container without a forward"
+    PASS=$((PASS + 1))
+else
+    echo -e "  ${RED}FAIL${NC}: no warning expected without an SSH mount (got '$output')"
+    FAIL=$((FAIL + 1))
+fi
+
+# --- build_docker_args mounts the socket AND says when nobody is behind it ---
+
+eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
+
+if command -v ssh-agent > /dev/null 2>&1; then
+    SSH_ARG_SOCK="/tmp/pia-test-argsagent-$$"
+    rm -f "$SSH_ARG_SOCK"
+    ssh-agent -a "$SSH_ARG_SOCK" -D >/dev/null 2>&1 &
+    SSH_ARG_PID=$!
+    waited=0
+    while [ ! -S "$SSH_ARG_SOCK" ] && [ "$waited" -lt 20 ]; do
+        sleep 0.1; waited=$((waited + 1))
+    done
+    MOUNT_DIR="" SSH_FLAG="yes"
+    result="$(SSH_AUTH_SOCK="$SSH_ARG_SOCK" build_docker_args "test-container" 2>/dev/null)"
+    warnings="$(SSH_AUTH_SOCK="$SSH_ARG_SOCK" build_docker_args "test-container" 2>&1 1>/dev/null)"
+    TOTAL=$((TOTAL + 1))
+    if echo "$result" | grep -qF "$SSH_ARG_SOCK:/tmp/ssh-agent.sock" && [ -z "$warnings" ]; then
+        echo -e "  ${GREEN}PASS${NC}: build_docker_args mounts a live agent without nagging"
+        PASS=$((PASS + 1))
+    else
+        echo -e "  ${RED}FAIL${NC}: live agent should mount silently (mount='$result' warn='$warnings')"
+        FAIL=$((FAIL + 1))
+    fi
+    kill "$SSH_ARG_PID" 2>/dev/null || true
+    rm -f "$SSH_ARG_SOCK"
+fi
+
+# A socket file with nothing behind it is still mounted (so a later 'restart'
+# re-bind and the flag diff keep working) — but it must not pass as available.
+SSH_DEAD_SOCK="/tmp/pia-test-deadsock-$$"
+SSH_DEAD_PID=""
+if command -v python3 > /dev/null 2>&1; then
+    rm -f "$SSH_DEAD_SOCK"
+    python3 -c "
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.bind(sys.argv[1]); s.listen(1); time.sleep(120)
+" "$SSH_DEAD_SOCK" 2>/dev/null &
+    SSH_DEAD_PID=$!
+    waited=0
+    while [ ! -S "$SSH_DEAD_SOCK" ] && [ "$waited" -lt 20 ]; do
+        sleep 0.1; waited=$((waited + 1))
+    done
+fi
+if [ -n "$SSH_DEAD_PID" ] && [ -S "$SSH_DEAD_SOCK" ]; then
+    MOUNT_DIR="" SSH_FLAG="yes"
+    result="$(SSH_AUTH_SOCK="$SSH_DEAD_SOCK" build_docker_args "test-container" 2>/dev/null)"
+    warnings="$(SSH_AUTH_SOCK="$SSH_DEAD_SOCK" build_docker_args "test-container" 2>&1 1>/dev/null)"
+    TOTAL=$((TOTAL + 1))
+    if echo "$result" | grep -qF "$SSH_DEAD_SOCK:/tmp/ssh-agent.sock" && \
+       echo "$warnings" | grep -qF "No ssh-agent answers"; then
+        echo -e "  ${GREEN}PASS${NC}: build_docker_args mounts a dead socket but warns that nothing answers it"
+        PASS=$((PASS + 1))
+    else
+        echo -e "  ${RED}FAIL${NC}: dead socket should still mount and warn (warn='$warnings')"
+        FAIL=$((FAIL + 1))
+    fi
+    kill "$SSH_DEAD_PID" 2>/dev/null || true
+    rm -f "$SSH_DEAD_SOCK"
+else
+    echo -e "  ${YELLOW}SKIP${NC}: python3 missing — dead-socket warning not tested"
+fi

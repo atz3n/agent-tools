@@ -414,6 +414,79 @@ fi
 fi
 
 # =============================================================================
+# SECTION 3b2: '--ssh' on a stopped container that cannot get the mount (issue #18)
+# =============================================================================
+if should_run_section "run"; then
+echo ""
+echo -e "${YELLOW}=== SECTION 3b2: --ssh on a stopped container without a socket ===${NC}"
+
+if docker image inspect pia > /dev/null 2>&1; then
+    SSH_IGNORED="pia-test-ssh-ignored-$$"
+    register_test_container "$SSH_IGNORED"
+    docker rm -f "$SSH_IGNORED" > /dev/null 2>&1 || true
+    bash "$AGENTS" create "$SSH_IGNORED" > /dev/null 2>&1 || true
+
+    # Docker cannot add a mount to an existing container, so '--ssh' here is a
+    # flag the CLI cannot honor. Silently starting the container anyway is what
+    # left a session believing it had SSH when it had none.
+    SSH_IGNORED_OUT=$(timeout 30 bash "$AGENTS" run "$SSH_IGNORED" --ssh < /dev/null 2>&1) || true
+    docker stop "$SSH_IGNORED" > /dev/null 2>&1 || true
+
+    assert_stderr_contains "cannot be applied to it" "$SSH_IGNORED_OUT" \
+        "run --ssh on a container created without one says the flag cannot be honored"
+    assert_stderr_contains "pia restart $SSH_IGNORED --ssh" "$SSH_IGNORED_OUT" \
+        "run --ssh points at the way to actually get the socket: recreate"
+
+    docker rm -f "$SSH_IGNORED" > /dev/null 2>&1 || true
+
+    # ---- A forward whose socket is gone is re-bound by a recreate ----
+    # The mount holds the socket the host path pointed at when the container was
+    # made. Once that agent is gone, only a recreate can point the container at
+    # the live one — and the flag diff cannot see it, because '--ssh' is
+    # unchanged. A real agent is used, because 'is there a file' is exactly the
+    # check that lies here.
+    if command -v ssh-agent > /dev/null 2>&1; then
+        wait_for_socket() {
+            local sock="$1" waited=0
+            while [ ! -S "$sock" ] && [ "$waited" -lt 30 ]; do
+                sleep 0.1; waited=$((waited + 1))
+            done
+            [ -S "$sock" ]
+        }
+
+        OLD_AGENT_SOCK="/tmp/pia-test-oldagent-$$"
+        NEW_AGENT_SOCK="/tmp/pia-test-newagent-$$"
+        rm -f "$OLD_AGENT_SOCK" "$NEW_AGENT_SOCK"
+        ssh-agent -a "$OLD_AGENT_SOCK" -D >/dev/null 2>&1 & OLD_AGENT_PID=$!
+        SSH_REBIND="pia-test-ssh-rebind-$$"
+        register_test_container "$SSH_REBIND"
+        docker rm -f "$SSH_REBIND" > /dev/null 2>&1 || true
+        if wait_for_socket "$OLD_AGENT_SOCK"; then
+            SSH_AUTH_SOCK="$OLD_AGENT_SOCK" bash "$AGENTS" create "$SSH_REBIND" --ssh >/dev/null 2>&1 || true
+        fi
+        kill "$OLD_AGENT_PID" 2>/dev/null || true
+
+        ssh-agent -a "$NEW_AGENT_SOCK" -D >/dev/null 2>&1 & NEW_AGENT_PID=$!
+        SSH_REBIND_OUT=""
+        if wait_for_socket "$NEW_AGENT_SOCK"; then
+            SSH_REBIND_OUT=$(SSH_AUTH_SOCK="$NEW_AGENT_SOCK" timeout 40 bash "$AGENTS" restart "$SSH_REBIND" --ssh < /dev/null 2>&1) || true
+        fi
+        docker stop "$SSH_REBIND" > /dev/null 2>&1 || true
+        kill "$NEW_AGENT_PID" 2>/dev/null || true
+        rm -f "$OLD_AGENT_SOCK" "$NEW_AGENT_SOCK"
+
+        assert_stderr_contains "stale agent socket" "$SSH_REBIND_OUT" \
+            "restart --ssh recreates to re-bind a forward whose agent socket is gone"
+        docker rm -f "$SSH_REBIND" > /dev/null 2>&1 || true
+    else
+        echo -e "  ${YELLOW}SKIP${NC}: ssh-agent missing — stale-forward re-bind path not tested"
+    fi
+else
+    echo -e "  ${YELLOW}SKIP${NC}: pia image missing — --ssh-on-stopped-container path not tested"
+fi
+fi
+
+# =============================================================================
 # SECTION 3c: The 'ask' command
 # =============================================================================
 if should_run_section "ask"; then

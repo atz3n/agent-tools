@@ -6,9 +6,12 @@ FROM node:24-bookworm
 # tshark backs 'pia monitor': it reads the TLS ServerNameIndication and the
 # cleartext HTTP requests leaving the container. Capture only needs CAP_NET_RAW,
 # which Docker grants by default, so no extra capabilities are required.
+# openssh-client is named explicitly: git-over-ssh is the whole point of
+# 'pia run --ssh', and 'pia' probes the forwarded agent with 'ssh-add -l' before
+# promising it works — neither may depend on the base image happening to ship it.
 RUN apt-get update && \
     apt-get upgrade -y && \
-    apt-get install -y --no-install-recommends python3 python3-pip ripgrep fd-find htop jq tshark && \
+    apt-get install -y --no-install-recommends python3 python3-pip ripgrep fd-find htop jq tshark openssh-client && \
     rm -rf /var/lib/apt/lists/*
 
 # Debian ships python3 only; symlink 'python' (and 'pip') to python3/pip3 so

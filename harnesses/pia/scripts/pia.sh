@@ -41,7 +41,8 @@ set -euo pipefail
 #
 # Command options (run/create/restart):
 #   -m, --mount <dir>  Mount the specified directory into /workspace
-#   -s, --ssh          Mount the host SSH agent socket into the container
+#   -s, --ssh          Forward the host SSH agent socket into the container
+#                      (a live agent is verified before SSH is promised)
 #       --docker       Give the container a throwaway sibling Docker daemon
 #                      (a 'NAME-dind' container with NO host mounts; the host
 #                      socket is never visible inside the agent)
@@ -55,7 +56,8 @@ set -euo pipefail
 #       --fresh        Force a recreate and start a FRESH pi session
 #                      (alias: --no-continue). Without it, restart continues
 #                      the last pi session and only re-creates the container
-#                      when the given flags actually differ from its config.
+#                      when the given flags actually differ from its config,
+#                      or when its forwarded SSH agent socket went stale.
 #                      The -e/--env environment carries over on every
 #                      recreate — --fresh resets the session, not the env.
 #
@@ -294,7 +296,12 @@ Command options (run/create/restart):
                      host's value (like 'docker run -e NAME'). Survives
                      'pia restart' (unchanged specs resume, changed ones
                      recreate, omitted specs carry over).
-  -s, --ssh          Mount the host SSH agent socket into the container
+  -s, --ssh          Forward the host SSH agent socket into the container at
+                     /tmp/ssh-agent.sock. The mount is frozen to the socket the
+                     host path pointed at when the container was created, so it
+                     can outlive its agent: 'pia' checks an agent actually
+                     answers it (at creation and before every session), and
+                     'pia restart NAME --ssh' re-binds it when it does not
       --docker       Give the container a throwaway sibling Docker daemon
                      (sibling container 'NAME-dind', NO host mounts, host
                      socket never visible; the agent talks to it over the
@@ -315,7 +322,8 @@ Command options (restart):
                      (alias: --no-continue). Without it, 'restart' continues
                      the container's last pi session ('pi --continue') and
                      re-creates the container only when the given flags
-                     actually differ from its current config. The -e/--env
+                     actually differ from its current config, or when its
+                     forwarded SSH agent socket went stale. The -e/--env
                      environment carries over on every recreate — --fresh
                      resets the pi session, not the environment.
 
@@ -487,6 +495,143 @@ extract_name_and_options() {
     fi
 }
 
+###################################################################################################
+# SSH AGENT FORWARDING HEALTH (issue #18)
+#
+# A unix socket file is a door; the ssh-agent is whoever stands behind it. A
+# bind mount joins the container's door to the host's door OBJECT (inode), not
+# to the path, so it silently outlives the agent: the file is still there, and
+# every connect() to it is refused. Checking that the file exists ('-S') is not
+# enough — the only check that means anything is a knock.
+###################################################################################################
+
+# Run a command with a time bound. 'timeout' is coreutils: on Linux it is
+# always there, on stock macOS only as 'gtimeout' when coreutils is installed.
+# Without a bound a wedged agent hangs the CLI: 'ssh-add -l' against a socket
+# that listens but never accepts does not return (measured, not assumed).
+run_bounded() {
+    local secs="$1"
+    shift
+
+    local tmo=""
+    if command -v timeout > /dev/null 2>&1; then
+        tmo="timeout"
+    elif command -v gtimeout > /dev/null 2>&1; then
+        tmo="gtimeout"
+    fi
+    if [ -n "$tmo" ]; then
+        "$tmo" "$secs" "$@"
+        return $?
+    fi
+
+    "$@" &
+    local pid=$! rc=0
+    ( sleep "$secs" && kill "$pid" 2>/dev/null ) > /dev/null 2>&1 &
+    local watchdog=$!
+    wait "$pid" || rc=$?
+    kill "$watchdog" 2>/dev/null || true
+    wait "$watchdog" 2>/dev/null || true
+    return $rc
+}
+
+# Does a live ssh-agent answer behind this socket path?
+# 'ssh-add -l' exits 0 with keys loaded and 1 with an empty agent (both mean
+# someone answered); a socket that is gone, silent, dead or not an agent gives
+# 2 or a connection error, and a wedged one gives the timeout status.
+ssh_agent_alive() {
+    local sock="${1:-}"
+    [ -n "$sock" ] && [ -S "$sock" ] || return 1
+    command -v ssh-add > /dev/null 2>&1 || return 0
+
+    local out rc=0
+    # 'env' because the socket argument is authoritative: SSH_AUTH_SOCK in the
+    # environment may well be the stale socket this probe is asked about.
+    out="$(run_bounded 2 env SSH_AUTH_SOCK="$sock" ssh-add -l 2>&1)" || rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -eq 1 ]; then
+        case "$out" in
+            *"Error connecting to agent"*|*"Could not open a connection"*|*"communication with agent failed"*|*"error fetching identities"*)
+                return 1 ;;
+        esac
+        return 0
+    fi
+    return 1
+}
+
+# The host path this container was created with as its SSH agent socket, empty
+# when it has no such mount. Inspect works on stopped containers, so this also
+# answers for containers that are not running.
+container_ssh_mount() {
+    local name="$1"
+    local src=""
+    src="$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "/tmp/ssh-agent.sock"}}{{.Source}}{{end}}{{end}}' "$name" 2>/dev/null)" || true
+    printf '%s\n' "$src"
+}
+
+# Does the agent socket INSIDE this container answer? Only a running container
+# can be asked, and only the container itself can tell — when the host agent is
+# restarted under the SAME path, the path looks healthy from the host while the
+# mount still holds the old, unanswered socket. An image without ssh-add says
+# nothing: silence is not evidence, so it is reported as alive.
+ssh_forward_alive() {
+    local name="$1"
+    container_is_running "$name" || return 0
+
+    local out rc=0
+    out="$(run_bounded 10 docker exec "$name" sh -c 'command -v ssh-add >/dev/null 2>&1 || echo pia-no-ssh-add; ssh-add -l 2>&1')" || rc=$?
+    case "$out" in
+        *pia-no-ssh-add*) return 0 ;;
+    esac
+    # 'docker exec' returns ssh-add's own status: 0 with keys, 1 with an empty
+    # agent — both mean someone answered. Anything else is a dead or wedged
+    # forward (the stale mount answers 'Connection refused').
+    if [ "$rc" -le 1 ]; then
+        case "$out" in
+            *"Error connecting to agent"*|*"Could not open a connection"*|*"communication with agent failed"*|*"error fetching identities"*)
+                return 1 ;;
+        esac
+        return 0
+    fi
+    return 1
+}
+
+# Does this container's forward need a recreate to re-bind? Mounts cannot be
+# patched on an existing container, so a recreate is the only repair — and it
+# only helps when a live agent exists to point at, otherwise the new container
+# mounts the same corpse. For a stopped container only a demonstrably dead
+# mount source counts: a stopped container's mount cannot be probed, and a
+# filesystem-resetting recreate on a maybe-problem is not an honest trade.
+ssh_needs_rebind() {
+    local name="$1"
+    local src
+    src="$(container_ssh_mount "$name")"
+    [ -n "$src" ] || return 1
+
+    if ! ssh_agent_alive "$src"; then
+        if [ -n "${SSH_AUTH_SOCK:-}" ] && ssh_agent_alive "${SSH_AUTH_SOCK}"; then
+            return 0
+        fi
+        return 1
+    fi
+
+    if container_is_running "$name"; then
+        ssh_forward_alive "$name" && return 1
+        return 0
+    fi
+    return 1
+}
+
+# Say out loud when the forward cannot work, before the session — human or
+# agent — meets it as 'Permission denied (publickey)' and has no way to tell
+# why. Called on every path that hands a container to a session.
+warn_ssh_forward() {
+    local name="$1"
+    [ -n "$(container_ssh_mount "$name")" ] || return 0
+    ssh_forward_alive "$name" && return 0
+    log_warn "The ssh-agent forwarded to '${name}' is not answering — ssh and git-over-ssh will fail."
+    log_warn "Nothing inside the container can fix it: re-bind with 'pia restart ${name} --ssh'."
+}
+
 # Build docker run arguments shared between run and restart
 # Outputs one argument per line for safe reassembly by callers
 build_docker_args() {
@@ -512,6 +657,13 @@ build_docker_args() {
             echo "${SSH_AUTH_SOCK}:/tmp/ssh-agent.sock"
             printf '%s\n' "-e"
             echo "SSH_AUTH_SOCK=/tmp/ssh-agent.sock"
+            # A socket file outlives the agent that made it, and the mount takes
+            # whatever stands at the path right now — including nothing. Say so
+            # here instead of letting the session find out (issue #18).
+            ssh_agent_alive "${SSH_AUTH_SOCK}" || {
+                log_warn "No ssh-agent answers ${SSH_AUTH_SOCK} — the container gets a socket with nobody behind it."
+                log_warn "Check the host: SSH_AUTH_SOCK=${SSH_AUTH_SOCK} ssh-add -l"
+            }
         else
             log_warn "SSH_AUTH_SOCK is not set or socket not found — SSH agent is not available."
         fi
@@ -1303,6 +1455,8 @@ attach_session() {
     local exec_args
     exec_args="$(exec_tty_args)"
 
+    warn_ssh_forward "$name"
+
     log_cmd "docker exec ${exec_args} ${name} pi --continue"
     local rc=0
     trap_session_signals "docker stop '$id' > /dev/null 2>&1"
@@ -1347,8 +1501,7 @@ container_run_config() {
 
     mount="$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$name" 2>/dev/null)"
 
-    if docker container inspect -f '{{range .Mounts}}{{.Destination}}{{println}}{{end}}' "$name" 2>/dev/null | \
-       grep -qx '/tmp/ssh-agent.sock'; then
+    if [ -n "$(container_ssh_mount "$name")" ]; then
         ssh="yes"
     fi
 
@@ -1662,6 +1815,13 @@ cmd_run() {
                     log_warn "Recreate it with 'pia restart ${name} ${mode_flag}'."
                 fi
             fi
+            # Same story for the SSH socket — a creation-time mount that Docker
+            # cannot add afterwards. '--ssh' on such a container is otherwise
+            # accepted and silently does nothing (issue #18).
+            if [ -n "${SSH_FLAG:-}" ] && [ -z "$(container_ssh_mount "$name")" ]; then
+                log_warn "Container '${name}' was created without an SSH socket — --ssh cannot be applied to it."
+                log_warn "Re-create it with 'pia restart ${name} --ssh'."
+            fi
             # Same story for the environment — baked in at creation. Warn
             # only when the requested specs contradict what exists.
             if [ -n "${ENV_SPECS:-}" ] && ! env_specs_match "$name" "$ENV_SPECS"; then
@@ -1972,6 +2132,13 @@ cmd_restart() {
     fi
     if [ -n "${ENV_SPECS:-}" ] && ! env_specs_match "$name" "$ENV_SPECS"; then
         flags_changed="yes"; changed_list="${changed_list:+$changed_list, }env"
+    fi
+    # A forwarded agent socket outlives the agent that created it: the mount
+    # holds the socket the host path pointed at when the container was made, so
+    # a recreate is the only thing that can re-bind it — and the flag diff
+    # cannot see it, because the flag is unchanged (issue #18).
+    if [ -n "$cur_ssh" ] && ssh_needs_rebind "$name"; then
+        flags_changed="yes"; changed_list="${changed_list:+$changed_list, }ssh (stale agent socket)"
     fi
 
     if [ "$fresh_flag" != "yes" ] && [ -z "$flags_changed" ]; then
@@ -3391,6 +3558,7 @@ cmd_ask() {
     fi
 
     warn_dind_dead "$name"
+    warn_ssh_forward "$name"
     log_cmd "docker exec ${name} pi --print <prompt>"
     local rc=0
     trap_session_signals "$ask_cleanup"
