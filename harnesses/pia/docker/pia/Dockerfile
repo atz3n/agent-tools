@@ -42,7 +42,7 @@ RUN set -eux; \
 # against their session daemon via 'pia run --docker' — e.g. to bring up a
 # project's own docker-compose.yml stack from /workspace (named volumes with
 # plain --docker; bind mounts resolve in the daemon's filesystem, so stacks
-# that mount project files need 'pia run --docker=dind-dev').
+# that mount project files need 'pia run --docker-mount').
 ARG DOCKER_COMPOSE_VERSION=5.6.1
 RUN set -eux; \
     carch="$(dpkg --print-architecture)"; \

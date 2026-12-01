@@ -15,8 +15,8 @@ document is the reference.
 | Surface | What it is | Who controls it |
 |---|---|---|
 | **The agent container** | Every pia session *is* a Docker container (`pia:latest` image) created and started by the `pia` CLI | the CLI, running as the user, on the host |
-| **The dind sibling daemon** | `--docker` / `--docker-dev`: a private, throwaway `pia-dind` container (`NAME-dind`) per session — `docker:29-dind` plus the baked-in policy guard | created and guarded by the CLI; the agent talks to its API over TCP but can never touch the container itself |
-| **The host socket** | `--docker-full`: mounts `/var/run/docker.sock` into the agent | the agent, with host-root power — loud banner, refused by `pia ask` |
+| **The dind sibling daemon** | `--docker` / `--docker-mount`: a private, throwaway `pia-dind` container (`NAME-dind`) per session — `docker:29-dind` plus the baked-in policy guard | created and guarded by the CLI; the agent talks to its API over TCP but can never touch the container itself |
+| **The host socket** | `--docker-host`: mounts `/var/run/docker.sock` into the agent | the agent, with host-root power — loud banner, refused by `pia ask` |
 
 The agent image ships the **Docker CLI and the Compose v2 plugin only** — no
 daemon. Without a `--docker` mode there is no daemon to reach and no socket
@@ -34,8 +34,8 @@ to mount: `docker` calls simply fail, which is the fully-contained mode.
 | (name) | `--name pia-<name>` (prefix auto-added; `pia-keep-*` containers are never removed by `pia clean`) |
 | `-m <dir>` | `-v <resolved-dir>:/workspace` |
 | `--ssh` | `-v $SSH_AUTH_SOCK:/tmp/ssh-agent.sock` + `-e SSH_AUTH_SOCK=/tmp/ssh-agent.sock` (never `:ro` — connecting to a unix socket needs write access to it) |
-| `--docker` / `--docker-dev` | `--net container:NAME-dind` + `-e DOCKER_HOST=tcp://127.0.0.1:2375`, no socket mount |
-| `--docker-full` | `-v <DOCKER_SOCKET>:/var/run/docker.sock` |
+| `--docker` / `--docker-mount` | `--net container:NAME-dind` + `-e DOCKER_HOST=tcp://127.0.0.1:2375`, no socket mount |
+| `--docker-host` | `-v <DOCKER_SOCKET>:/var/run/docker.sock` |
 | `-e NAME[=value]` | label: `pia.user-env=<specs, \x1f-joined>` (only when `-e` is used) — the `pia restart` env carry-over source; bare `NAME` specs re-resolve against the host on recreate |
 | (always) | labels: `com.docker.compose.project=pia`, `config-hash=…`, and for daemons `pia-role=dind`, `pia-parent=NAME`, `pia-dind-mounts=<ws>` |
 
@@ -54,18 +54,18 @@ agent's daemon.
 |------|-----------|--------------------------|
 | no `--docker` | no Docker at all | hostile workload, fully contained |
 | `--docker` (the safe default) | sibling throwaway daemon `NAME-dind`, one per session, with a nested-container guard | your own builds: credential isolation, and **with sysbox/gVisor** filesystem isolation too. On plain runc (Docker Desktop!) the daemon is privileged and the guard blocks the no-exploit escapes — hostile input still needs kernel/daemon CVEs, so keep it to trusted code |
-| `--docker-dev` | same daemon, **plus** the `-m` workspace mounted into it at the same path | your own dev stacks: adds exactly one bind (the workspace); the runtime caveats of `--docker` apply unchanged |
-| `--docker-full` | the raw **host** socket mounted | **nothing — host root by design** |
+| `--docker-mount` | same daemon, **plus** the `-m` workspace mounted into it at the same path | your own dev stacks: adds exactly one bind (the workspace); the runtime caveats of `--docker` apply unchanged |
+| `--docker-host` | the raw **host** socket mounted | **nothing — host root by design** |
 
 Decision rule: the danger of the input and the strength of the boundary move
-together. `--docker-full` sits *below* "no `--docker`"; when in doubt, take
+together. `--docker-host` sits *below* "no `--docker`"; when in doubt, take
 the lower mode. A VM-backed tier (daemon in its own kernel, own VM) is
 planned as a v2 follow-up; until it exists, there is no flag for it.
 
-`pia ask` (unattended) accepts `--docker` and `--docker-dev` (the latter
-only for ephemeral asks, with `-m`) but **refuses `--docker-full`** — an
+`pia ask` (unattended) accepts `--docker` and `--docker-mount` (the latter
+only for ephemeral asks, with `-m`) but **refuses `--docker-host`** — an
 unattended session must never hold a host-root credential nobody is watching.
-`project-autopilot` must never pass `--docker-full`.
+`project-autopilot` must never pass `--docker-host`.
 
 ### Architecture at a glance
 
@@ -74,8 +74,8 @@ flowchart TD
     Q{{"pia run --docker???"}}
     Q --> NONE["no flag<br/>NONE —<br/>no docker"]
     Q --> DIND["--docker<br/>dind + guard<br/>(default)"]
-    Q --> DEV["--docker-dev<br/>dind + exactly<br/>one bind"]
-    Q --> FULL["--docker-full<br/>⚠ HOST ROOT"]
+    Q --> DEV["--docker-mount<br/>dind + exactly<br/>one bind"]
+    Q --> FULL["--docker-host<br/>⚠ HOST ROOT"]
     Q -. "planned, no flag yet" .-> VM["vm tier —<br/>daemon in its own kernel"]
     classDef danger fill:#ffe0e0,stroke:#b03030,color:#000
     classDef dim fill:none,stroke:#999,stroke-dasharray:4 4,color:#666
@@ -119,7 +119,7 @@ flowchart LR
 (On plain runc, `--privileged` is not optional: nested containers cannot
 even start without it — §4.)
 
-**`--docker-dev`.** The same daemon plus exactly one bind,
+**`--docker-mount`.** The same daemon plus exactly one bind,
 mounted at the *same path* the agent sees — path symmetry is the whole trick:
 
 ```mermaid
@@ -137,7 +137,7 @@ The bind is `rprivate` — nested mounts never flow back. Cost: nested
 containers write there as root, and read whatever lands there
 (`.env`, git creds…) — §6.
 
-**`--docker-full` (fenced off).** Full control of the host daemon,
+**`--docker-host` (fenced off).** Full control of the host daemon,
 kept deliberately for the one use case that can justify it — a human
 watching the session: loud banner, refused by `pia ask`/autopilot:
 
@@ -160,14 +160,14 @@ flowchart LR
     T1["own scripts<br/>& nothing"] --> T2["your builds<br/>(build/test)"] --> T3["dev stacks<br/>(compose + binds)"] --> T4["third-party<br/>code"] --> T5["hostile<br/>input"]
     T1 --> R1["no --docker"]
     T2 --> R2["--docker"]
-    T3 --> R3["--docker-dev"]
+    T3 --> R3["--docker-mount"]
     T4 --> R4["no --docker<br/>(or dind on<br/>sysbox/gVisor)"]
     T5 --> R5["no --docker<br/>(or wait for vm)"]
     classDef pick fill:#e8f0fe,stroke:#3b6bc0,color:#000
     class R1,R2,R3,R4,R5 pick
 ```
 
-`--docker-full` ✗ is **not on this line** — it sits *below* "no `--docker`":
+`--docker-host` ✗ is **not on this line** — it sits *below* "no `--docker`":
 strictly worse than doing nothing, because it converts "agent might be
 hostile" into "hostile code has root on my machine."
 
@@ -187,7 +187,7 @@ Creation sequence (`start_dind_sibling`, always **before the agent exists**):
 1. `detect_dind_runtime()` — `sysbox-runc` → `runsc` → plain runc (`""`).
 2. `dind_create_args()` builds the `docker run -d` arguments: project labels,
    `pia-role=dind`, `pia-parent`, `pia-dind-mounts=<workspace>`, the runtime
-   (or `--privileged` on plain runc, see below), the optional `--docker-dev` bind,
+   (or `--privileged` on plain runc, see below), the optional `--docker-mount` bind,
    `DOCKER_TLS_CERTDIR=` + `dockerd --host=unix:///var/run/docker.sock
    --host=tcp://127.0.0.1:2375 --tls=false`. The TCP port is **loopback**
    inside the daemon's network namespace — the agent
@@ -242,7 +242,7 @@ layer may have been written to by nested workloads, so:
   revived (its layer can't be trusted);
 - otherwise → started as-is (`wait_dind_ready`).
 
-`--docker-dev` details (path symmetry, `rprivate`, root ownership) and
+`--docker-mount` details (path symmetry, `rprivate`, root ownership) and
 plain-dind caveats (silent empty bind mounts, per-session image cache) are
 in sections 6 and 7; residual risks in section 8.
 
@@ -306,7 +306,7 @@ start by the image entrypoint from `$PIA_GUARD_WS`): plain `--docker` → nothin
 beyond Docker's own plumbing — a
 **narrow** set: named-volume data dirs (`volumes/*/\_data`), buildkit
 scratch, and the per-container `resolv.conf`/`hostname`/`hosts` files;
-`--docker-dev` → plus `/workspace`. A blanket `/var/lib/docker/*` allow would
+`--docker-mount` → plus `/workspace`. A blanket `/var/lib/docker/*` allow would
 admit every agent-writable daemon directory (`tmp/`) as a staging area, so
 the set is kept narrow. Direct access to the nested daemon's
 containerd state or socket would bypass dockerd *and* the guard, hence
@@ -405,7 +405,7 @@ resource DoS, and whatever workspace you hand it. See §8.
 
 ---
 
-## 6. `--docker-dev`: when you need bind mounts
+## 6. `--docker-mount`: when you need bind mounts
 
 `docker build` streams its context, so plain `--docker` builds from
 `/workspace` fine — but real dev stacks mount things at *run* time, and
@@ -416,14 +416,14 @@ docker compose up                       # ./nginx.conf, ./configs, ./init.sql
 docker run -v $PWD:/app -w /app node:22 npm test   # live source, no rebuild
 ```
 
-`--docker-dev` mounts the `-m` workspace into the **daemon** at the same
+`--docker-mount` mounts the `-m` workspace into the **daemon** at the same
 path the agent sees (`/workspace` in both). A nested
 `-v /workspace/app:/etc/app:ro` therefore resolves to the real project
 directory. The bind is `rprivate`: mounts created inside nested containers
 can never propagate back into the host mount namespace.
 
 The invariant, asserted by the test suite: plain `--docker` gives the
-daemon **zero** host binds, `--docker-dev` exactly **one** — the workspace. Costs,
+daemon **zero** host binds, `--docker-mount` exactly **one** — the workspace. Costs,
 exactly:
 
 - Nested containers write there **as root** (no userns remapping yet):
@@ -442,11 +442,11 @@ exactly:
 
 - **Works**: `docker build` (context is streamed), `pull`, `push`, `save`,
   `load`, `cp`, `run`, `docker compose up` — with named volumes under plain
-  `--docker`, and with bind mounts under `--docker-dev`.
+  `--docker`, and with bind mounts under `--docker-mount`.
 - **Plain `--docker` bind mounts fail SILENTLY with an empty directory**:
   the daemon has no view of your files (security boundary, not a limitation
   to work around inside the daemon). Use named volumes, `docker cp`, or
-  `--docker-dev`.
+  `--docker-mount`.
 - **Images live in the daemon's own storage**: no host cache reuse, and
   everything is discarded with the session (`pia rm` removes the daemon and
   its volumes). First `docker pull` per session costs bandwidth and disk.
@@ -573,7 +573,7 @@ install, from a client holding **nothing but the daemon's TCP API**:
   RAM, PIDs and **disk** (image storage is an anonymous volume on your
   real disk, reclaimed only when pia removes the daemon — `pia rm` and
   `pia clean` do, `docker rm -v`). Watch `df` on long-lived sessions.
-- **`--docker-dev` widens one directory to the whole session** — and
+- **`--docker-mount` widens one directory to the whole session** — and
   the workspace is a two-way door (secrets in, hook/script execution out on
   the host later). Treat it as shared state with the agent, not a sandbox.
 - **`/proc/self/mountinfo` in the pia container is unmasked:** on
@@ -595,7 +595,7 @@ install, from a client holding **nothing but the daemon's TCP API**:
   does not exist. A dedicated deny-all device subtree would close it
   structurally — open follow-up. User-namespace remapping is the follow-up
   that strengthens this mode.
-- **`--docker-full` is host root by design.** The banner is a speed bump.
+- **`--docker-host` is host root by design.** The banner is a speed bump.
   Authz plugins on the host daemon are hardening only (they fail open).
 - The **agent container's own** mounts (workspace, `--ssh` agent) are not
   protected by any daemon mode: mode choice bounds what *build workloads* can
@@ -609,10 +609,10 @@ install, from a client holding **nothing but the daemon's TCP API**:
 | Knob | Where | Default | Effect |
 |---|---|---|---|
 | `PIA_DIND_IMAGE` | env | (unset → built `pia-dind:guard-v<N>`) | daemon image; pulled if absent, verification still applies |
-| `DOCKER_SOCKET` | env | `/var/run/docker.sock` | socket used by `--docker-full` |
-| `DIND_WS_TARGET` | `pia.sh` constant | `/workspace` | where `--docker-dev` exposes the workspace inside the daemon |
+| `DOCKER_SOCKET` | env | `/var/run/docker.sock` | socket used by `--docker-host` |
+| `DIND_WS_TARGET` | `pia.sh` constant | `/workspace` | where `--docker-mount` exposes the workspace inside the daemon |
 | `PIA_DIND_GUARD_FILE` | env | (unset) | override the guard-script lookup (tests, power users) |
-| `PIA_GUARD_WS` | daemon container env | (empty) | bind whitelist pia passes to the image entrypoint (`--docker-dev`: `/workspace`) |
+| `PIA_GUARD_WS` | daemon container env | (empty) | bind whitelist pia passes to the image entrypoint (`--docker-mount`: `/workspace`) |
 | `docker/pia-dind/` | repo (built by `build-docker.sh`) | marker `GUARD_VERSION=1` | daemon image build folder; guard version read from `guard.sh` line 2, daemons below it are recreated |
 | `/usr/local/etc/pia-dind-guard.conf` | inside daemon | (written at daemon start) | bind-source whitelist enforced by the guard |
 | `/var/log/pia-dind-guard.log` | inside daemon | — | guard refusals |
@@ -626,8 +626,8 @@ install, from a client holding **nothing but the daemon's TCP API**:
 | Nested `docker run` dies with `unable to join session keyring` | Host seccomp blocks `keyctl` and the daemon is not privileged — a daemon image without the guard, or a custom unprivileged `PIA_DIND_IMAGE`. Recreate: `pia restart NAME --docker` |
 | Nested containers on bridge networks fail with `disable IPv6` errors | Daemon is unprivileged on a plain-runc host (read-only `/proc/sys`). Same fix as above |
 | `REFUSED: …` from docker run, reason missing in CLI output | Guard refusal (CLI swallows runtime stderr). Read `/var/log/pia-dind-guard.log` in the daemon |
-| `docker run -v …` mounts an empty directory | Plain `--docker`: binds resolve in the daemon. Use named volumes or `--docker-dev` |
-| `--docker-dev needs a workspace: pass -m` | By design — `--docker-dev` without `-m` would silently degrade to plain dind |
+| `docker run -v …` mounts an empty directory | Plain `--docker`: binds resolve in the daemon. Use named volumes or `--docker-mount` |
+| `--docker-mount needs a workspace: pass -m` | By design — `--docker-mount` without `-m` would silently degrade to plain dind |
 | Daemon "did not become ready" / "API never answered" | `docker logs pia-<name>-dind`; then `pia rm NAME` to recreate both halves |
 | Files left in the workspace are root-owned | Nested containers write as root (no userns remap). `sudo chown -R` or keep build output out of the bind |
 | `pia run NAME --docker` warns "created with a different --docker mode" | `--docker` is a creation-time option; the existing container keeps its baked-in mode. `pia restart NAME` with the wanted `--docker*` flag to change it |

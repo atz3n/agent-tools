@@ -46,9 +46,9 @@ set -euo pipefail
 #       --docker       Give the container a throwaway sibling Docker daemon
 #                      (a 'NAME-dind' container with NO host mounts; the host
 #                      socket is never visible inside the agent)
-#       --docker-dev   Also mount the '-m' workspace into that daemon, so
+#       --docker-mount Also mount the '-m' workspace into that daemon, so
 #                      nested bind mounts resolve (needs -m)
-#       --docker-full  Mount the HOST socket — host-root-equivalent, loud
+#       --docker-host  Mount the HOST socket — host-root-equivalent, loud
 #                      banner, refused by 'pia ask'
 #   -h, --help         Display this help message
 #
@@ -76,7 +76,7 @@ set -euo pipefail
 #   pia run -m /path/to/proj # Start with mount, auto name
 #   pia run proj -m . --ssh  # Start with name, mount, and SSH
 #   pia run proj --docker    # Start with a throwaway sibling Docker daemon
-#   pia run proj -m . --docker-dev  # ... and the daemon sees the workspace
+#   pia run proj -m . --docker-mount  # ... and the daemon sees the workspace
 #   pia create proj -m /path # Create stopped container for a later 'pia ask'
 #   pia --debug run proj     # Show debug output (global flag)
 #   pia list                   # List all containers
@@ -306,13 +306,13 @@ Command options (run/create/restart):
                      (sibling container 'NAME-dind', NO host mounts, host
                      socket never visible; the agent talks to it over the
                      shared network namespace at tcp://127.0.0.1:2375)
-      --docker-dev   Like --docker, but also mount the '-m' workspace into
+      --docker-mount Like --docker, but also mount the '-m' workspace into
                      the daemon at the same path, so nested bind mounts
                      (compose configs, live source) work. Requires -m. The
                      daemon — and every container it runs — can then read
                      and write that one directory as root; nothing else on
                      the host becomes visible.
-      --docker-full  Mount the HOST Docker socket; this is
+      --docker-host  Mount the HOST Docker socket; this is
                      host-root-equivalent by design: a loud banner
                      is shown and 'pia ask' refuses the mode
   -h, --help         Display this help message
@@ -348,8 +348,8 @@ Examples:
   $(basename "$0") run proj -m . --ssh  # Start with name, mount, and SSH
   $(basename "$0") run mail -e THUNDERBIRD_PROXY_TOKEN # ... forwarding a host env var
   $(basename "$0") run proj --docker    # Start with a throwaway sibling Docker daemon
-  $(basename "$0") run proj -m . --docker-dev # ... daemon sees /workspace (bind mounts work)
-  $(basename "$0") run proj --docker-full # Host socket (host-root-equivalent!)
+  $(basename "$0") run proj -m . --docker-mount # ... daemon sees /workspace (bind mounts work)
+  $(basename "$0") run proj --docker-host # Host socket (host-root-equivalent!)
   $(basename "$0") create proj -m /path # Create stopped container for a later 'pia ask'
   $(basename "$0") --debug run proj     # Show debug output (global flag)
   $(basename "$0") list                   # List all containers
@@ -385,7 +385,7 @@ EOF
 # If no non-option arg exists, name is empty (auto-generated).
 # Outputs: NAME|HELP_REQUESTED|INVALID_OPTION|MOUNT_DIR|SSH_FLAG|DEBUG_FLAG|DOCKER_MODE|MISSING_VALUE|FRESH_FLAG
 # Field 7 is the --docker MODE string ('' | dind | dind-mount | socket), not a
-# yes/no flag: --docker → dind, --docker-dev → dind-mount, --docker-full → socket.
+# yes/no flag: --docker → dind, --docker-mount → dind-mount, --docker-host → socket.
 # Field 9 is the restart-only --fresh flag ('yes' forces recreate + fresh session).
 # Any -e/--env specs follow as EXTRA LINES after the fields line (one spec per
 # line); callers keep line 1 for the fields and pass the rest to ENV_SPECS.
@@ -440,10 +440,10 @@ extract_name_and_options() {
                 # throwaway sibling daemon — the safe default mode
                 docker_mode="dind"
                 ;;
-            --docker-dev)
+            --docker-mount)
                 docker_mode="dind-mount"
                 ;;
-            --docker-full)
+            --docker-host)
                 docker_mode="socket"
                 ;;
             --fresh|--no-continue)
@@ -784,7 +784,7 @@ wait_running() {
 }
 
 ###################################################################################################
-# DOCKER MODES (--docker / --docker-dev / --docker-full)
+# DOCKER MODES (--docker / --docker-mount / --docker-host)
 ###################################################################################################
 
 # Validate a --docker mode. Modes are the safe-by-default trio only; any
@@ -794,7 +794,7 @@ validate_docker_mode() {
     case "${1:-}" in
         ""|dind|dind-mount|socket) return 0 ;;
         *)
-            log_error "INVALID_DOCKER_MODE: '${1}' — use one of --docker, --docker-dev or --docker-full."
+            log_error "INVALID_DOCKER_MODE: '${1}' — use one of --docker, --docker-mount or --docker-host."
             return 1 ;;
     esac
 }
@@ -815,7 +815,7 @@ dind_mode_active() {
 # (unattended) refuses the mode outright.
 docker_socket_banner() {
     log_warn "────────────────────────────────────────────────────────"
-    log_warn "--docker-full: THIS SESSION IS HOST-ROOT-EQUIVALENT."
+    log_warn "--docker-host: THIS SESSION IS HOST-ROOT-EQUIVALENT."
     log_warn "The agent (and any code it runs) controls the host Docker"
     log_warn "daemon and can escape to root on the host. Prefer '--docker'"
     log_warn "(throwaway sibling daemon). mode=socket name=${1}"
@@ -829,7 +829,7 @@ docker_socket_banner() {
 # else on the host stays invisible to the daemon.
 dind_mount_banner() {
     log_warn "────────────────────────────────────────────────────────"
-    log_warn "--docker-dev: the throwaway daemon can read and WRITE"
+    log_warn "--docker-mount: the throwaway daemon can read and WRITE"
     log_warn "'${2}'. Nested containers reach it as root, so files they"
     log_warn "leave there are root-owned on the host. That directory is"
     log_warn "the only thing mounted in the daemon — no other path is."
@@ -842,7 +842,7 @@ dind_mount_banner() {
 # it is refused rather than silently degrading into plain 'dind'.
 resolve_dind_workspace() {
     if [ -z "${MOUNT_DIR:-}" ]; then
-        log_error "--docker-dev needs a workspace: pass -m <dir>."
+        log_error "--docker-mount needs a workspace: pass -m <dir>."
         return 1
     fi
     if [ ! -d "$MOUNT_DIR" ]; then
@@ -1339,7 +1339,7 @@ ensure_dind_siblings_started() {
        docker container inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$name" 2>/dev/null | \
        grep -q '^DOCKER_HOST=tcp://127\.0\.0\.1:2375$'; then
         log_warn "Container '${name}' expects a throwaway daemon but has none — docker calls will fail."
-        log_warn "Recreate it with 'pia restart ${name} --docker' (or --docker-dev with a workspace)."
+        log_warn "Recreate it with 'pia restart ${name} --docker' (or --docker-mount with a workspace)."
     fi
 }
 
@@ -1809,8 +1809,8 @@ cmd_run() {
                     log_warn "Container '${name}' was created with a different --docker mode — it is unchanged."
                     local mode_flag="--docker"
                     case "${DOCKER_MODE:-}" in
-                        dind-mount) mode_flag="--docker-dev" ;;
-                        socket)   mode_flag="--docker-full" ;;
+                        dind-mount) mode_flag="--docker-mount" ;;
+                        socket)   mode_flag="--docker-host" ;;
                     esac
                     log_warn "Recreate it with 'pia restart ${name} ${mode_flag}'."
                 fi
@@ -3376,8 +3376,8 @@ cmd_ask() {
     local ask_mount=""
 
     # build_docker_args reads these globals; 'ask' takes no ssh flag and no
-    # '-m' except for an ephemeral '--docker-dev' session.
-    # --docker IS accepted, but only with the SAFE modes: '--docker-full' is
+    # '-m' except for an ephemeral '--docker-mount' session.
+    # --docker IS accepted, but only with the SAFE modes: '--docker-host' is
     # refused below — an unattended session must never hold a host-root-equivalent
     # credential nobody is watching.
     MOUNT_DIR=""
@@ -3400,11 +3400,11 @@ cmd_ask() {
                 echo "Options:"
                 echo "  --docker        Run the prompt against a throwaway sibling"
                 echo "                  Docker daemon (same isolation as 'pia run --docker')"
-                echo "  --docker-dev    ... and (ephemeral asks only) let that daemon"
+                echo "  --docker-mount  ... and (ephemeral asks only) let that daemon"
                 echo "                  see the '-m' workspace, so nested bind mounts work"
-                echo "  -m, --mount <dir>  Workspace for an ephemeral '--docker-dev'"
+                echo "  -m, --mount <dir>  Workspace for an ephemeral '--docker-mount'"
                 echo "                  ask; a named container already has its own"
-                echo "  --docker-full REFUSED: unattended sessions never get the"
+                echo "  --docker-host REFUSED: unattended sessions never get the"
                 echo "                  host Docker socket (host-root-equivalent)"
                 exit 0 ;;
             --docker)
@@ -3413,13 +3413,13 @@ cmd_ask() {
             --docker=*)
                 # The old '--docker=MODE' syntax. Refuse loudly instead of
                 # letting it slip into the prompt as harmless-looking text.
-                log_error "Option '--docker=…' no longer exists: use '--docker', '--docker-dev' or '--docker-full'."
+                log_error "Option '--docker=…' no longer exists: use '--docker', '--docker-mount' or '--docker-host'."
                 exit 1 ;;
-            --docker-dev)
+            --docker-mount)
                 ask_docker_mode="dind-mount"
                 shift ;;
-            --docker-full)
-                log_error "Refusing '--docker-full' for 'pia ask': an unattended"
+            --docker-host)
+                log_error "Refusing '--docker-host' for 'pia ask': an unattended"
                 log_error "session with the host Docker socket is host-root-equivalent"
                 log_error "and nobody is watching it. Use '--docker' (throwaway"
                 log_error "daemon), or 'pia run' for an interactive socket session."
@@ -3487,11 +3487,11 @@ cmd_ask() {
             dind_mount_banner "$name" "$DIND_WS"
         elif [ -n "$ask_mount" ]; then
             log_error "Container '${name}' already has its own workspace — '-m' would be ignored."
-            log_error "Recreate it instead: 'pia restart <NAME> -m <dir> --docker-dev'."
+            log_error "Recreate it instead: 'pia restart <NAME> -m <dir> --docker-mount'."
             exit 1
         fi
     elif [ -n "$ask_mount" ]; then
-        log_error "Option '-m' is only accepted with '--docker-dev'."
+        log_error "Option '-m' is only accepted with '--docker-mount'."
         exit 1
     fi
 

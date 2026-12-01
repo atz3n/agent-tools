@@ -1,5 +1,5 @@
 # =============================================================================
-# Docker modes (--docker / --docker-dev / --docker-full) — static + live checks
+# Docker modes (--docker / --docker-mount / --docker-host) — static + live checks
 #
 # General sections test CLI parsing (always run). The 'docker' section runs
 # the real throwaway-daemon lifecycle and needs both the 'pia' image and the
@@ -66,7 +66,7 @@ else
 fi
 
 # every docker flag maps to its internal mode (field 7)
-for pair in "--docker:dind" "--docker-dev:dind-mount" "--docker-full:socket"; do
+for pair in "--docker:dind" "--docker-mount:dind-mount" "--docker-host:socket"; do
     flag="${pair%%:*}"; mode="${pair##*:}"
     result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options "$flag" some-name)
     if [ "$(echo "$result" | cut -d'|' -f7)" = "$mode" ] && [ "$(echo "$result" | cut -d'|' -f3)" = "0" ]; then
@@ -78,7 +78,7 @@ done
 
 # the retired '--docker=MODE' syntax and unknown --docker* spellings are
 # rejected as unknown options (field 3), never silently accepted
-for bad in --docker=dind --docker=socket --docker=bogus --docker=vm --docker-dev=x; do
+for bad in --docker=dind --docker=socket --docker=bogus --docker=vm --docker-mount=x; do
     result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options "$bad" some-name 2>&1)
     if [ "$(echo "$result" | tail -1 | cut -d'|' -f3)" = "1" ]; then
         TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: $bad rejected as unknown option"; PASS=$((PASS + 1))
@@ -327,11 +327,11 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: plain mode leaked docker args (got '$result')"; FAIL=$((FAIL + 1))
 fi
 
-# pia ask refuses --docker-full with an explanatory error (parse-time,
+# pia ask refuses --docker-host with an explanatory error (parse-time,
 # no docker needed) and likewise an unknown mode
-capture_output ask "hello there" --docker-full
-assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker-full must refuse"
-assert_output_contains "Refusing '--docker-full'" "$CAPTURED_OUTPUT" "ask --docker-full explains the refusal"
+capture_output ask "hello there" --docker-host
+assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker-host must refuse"
+assert_output_contains "Refusing '--docker-host'" "$CAPTURED_OUTPUT" "ask --docker-host explains the refusal"
 
 capture_output ask "hello there" --docker=bogus
 assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker=bogus (retired syntax) must refuse"
@@ -344,21 +344,21 @@ assert_output_contains "Unknown option" "$CAPTURED_OUTPUT" "run --docker=vm name
 docker container inspect pia-test-dm-vm-reject > /dev/null 2>&1 && docker rm -f pia-test-dm-vm-reject > /dev/null 2>&1
 
 # 'dind-mount' without a workspace is refused rather than degraded to 'dind'
-capture_output run pia-test-dm-nows-reject --docker-dev
-assert_exit_code 1 "$CAPTURED_EXIT" "run --docker-dev without -m must refuse"
-assert_output_contains "needs a workspace" "$CAPTURED_OUTPUT" "run --docker-dev without -m explains why"
+capture_output run pia-test-dm-nows-reject --docker-mount
+assert_exit_code 1 "$CAPTURED_EXIT" "run --docker-mount without -m must refuse"
+assert_output_contains "needs a workspace" "$CAPTURED_OUTPUT" "run --docker-mount without -m explains why"
 docker container inspect pia-test-dm-nows-reject > /dev/null 2>&1 && docker rm -f pia-test-dm-nows-reject > /dev/null 2>&1
 
 # 'pia ask' accepts the safe dind-mount mode but needs the workspace it writes to
-capture_output ask "hello there" --docker-dev
-assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker-dev without -m must refuse"
-assert_output_contains "needs a workspace" "$CAPTURED_OUTPUT" "ask --docker-dev without -m explains why"
+capture_output ask "hello there" --docker-mount
+assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker-mount without -m must refuse"
+assert_output_contains "needs a workspace" "$CAPTURED_OUTPUT" "ask --docker-mount without -m explains why"
 
 # '-m' is meaningless for any other docker mode in 'ask' (the agent's own
 # workspace is fixed at creation) — refuse instead of ignoring it
 capture_output ask "hello there" --docker -m /tmp
 assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker -m must refuse"
-assert_output_contains "only accepted with '--docker-dev'" "$CAPTURED_OUTPUT" "ask -m without dind-mount explains why"
+assert_output_contains "only accepted with '--docker-mount'" "$CAPTURED_OUTPUT" "ask -m without dind-mount explains why"
 
 fi  # should_run_section general
 
@@ -527,10 +527,10 @@ dd_src_matches() {
     esac
 }
 
-# create -m WS --docker-dev: both halves get the workspace, and nothing
+# create -m WS --docker-mount: both halves get the workspace, and nothing
 # else is mounted anywhere
-capture_output create "$DD" -m "$DD_WS" --docker-dev
-assert_exit_code 0 "$CAPTURED_EXIT" "create --docker-dev should exit 0"
+capture_output create "$DD" -m "$DD_WS" --docker-mount
+assert_exit_code 0 "$CAPTURED_EXIT" "create --docker-mount should exit 0"
 DD_SIB_BINDS="$(docker container inspect -f '{{range .Mounts}}{{.Type}}:{{.Source}} {{end}}' "$DD_SIB" 2>/dev/null | tr ' ' '\n' | grep '^bind:' | grep -v '^bind:/sys/fs/cgroup$' | sed 's/^bind://' | tr '\n' ' ' | sed 's/ $//')"
 DD_AGENT_BINDS="$(docker container inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$DD" 2>/dev/null | tr ' ' '\n' | grep -v '^$' | tr '\n' ' ' | sed 's/ $//')"
 DD_LABEL_WS="$(docker container inspect -f '{{ index .Config.Labels "pia-dind-mounts" }}' "$DD_SIB" 2>/dev/null)"
