@@ -72,7 +72,6 @@ fi
 register_test_container pia-test-debug-1 pia-test-debug-2 pia-test-debug-3 \
     pia-test-debug-8 pia-test-debug-9
 
-# Test: --debug before subcommand is stripped
 capture_output --debug run test-debug-1 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-1\|Starting agent"; then
     TOTAL=$((TOTAL + 1))
@@ -84,7 +83,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug after subcommand is stripped
 capture_output run --debug test-debug-2 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-2\|Starting agent"; then
     TOTAL=$((TOTAL + 1))
@@ -96,7 +94,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: -d before subcommand is stripped
 capture_output -d run test-debug-3 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-3\|Starting agent"; then
     TOTAL=$((TOTAL + 1))
@@ -108,7 +105,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug with stop command is stripped
 capture_output --debug stop test-debug-4 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-4\|does not exist"; then
     TOTAL=$((TOTAL + 1))
@@ -120,7 +116,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug with rm command is stripped
 capture_output --debug rm test-debug-5 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-5\|does not exist"; then
     TOTAL=$((TOTAL + 1))
@@ -132,7 +127,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug with exec command is stripped
 capture_output --debug exec test-debug-6 ls 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-6\|does not exist"; then
     TOTAL=$((TOTAL + 1))
@@ -144,7 +138,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug with sh command is stripped
 capture_output --debug sh test-debug-6b 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-6b\|does not exist"; then
     TOTAL=$((TOTAL + 1))
@@ -156,7 +149,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug with monitor command is stripped
 capture_output --debug monitor test-debug-6c 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-6c\|does not exist"; then
     TOTAL=$((TOTAL + 1))
@@ -168,7 +160,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug with restart command is stripped
 capture_output --debug restart test-debug-7 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-7\|does not exist"; then
     TOTAL=$((TOTAL + 1))
@@ -180,7 +171,7 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug with ls command is stripped (ls doesn't need a name)
+# 'ls' takes no container name
 capture_output --debug ls 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "Pi Agent Containers:"; then
     TOTAL=$((TOTAL + 1))
@@ -192,7 +183,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: multiple --debug flags don't cause issues
 capture_output --debug --debug run test-debug-8 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-8\|Starting agent"; then
     TOTAL=$((TOTAL + 1))
@@ -204,7 +194,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test: --debug in the middle of args
 capture_output run --debug test-debug-9 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "test-debug-9\|Starting agent"; then
     TOTAL=$((TOTAL + 1))
@@ -223,7 +212,6 @@ echo -e "${YELLOW}=== SECTION 19: log_cmd respects DEBUG_FLAG ===${NC}"
 
 eval "$(sed -n '/^log_cmd/,/^}/p' "$AGENTS")"
 
-# Without DEBUG_FLAG, log_cmd should produce no output
 DEBUG_FLAG=""
 output=$(log_cmd "docker run test" 2>&1)
 if [ -z "$output" ]; then
@@ -236,7 +224,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# With DEBUG_FLAG=yes, log_cmd should produce output
 DEBUG_FLAG="yes"
 output=$(log_cmd "docker run test" 2>&1)
 if echo "$output" | grep -qF "[DEBUG] docker run test"; then
@@ -249,7 +236,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# With DEBUG_FLAG=0, log_cmd should produce no output
 DEBUG_FLAG="0"
 output=$(log_cmd "docker run test" 2>&1)
 if [ -z "$output" ]; then
@@ -262,7 +248,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Reset DEBUG_FLAG
 DEBUG_FLAG=""
 
 # --- Help text includes --debug ---

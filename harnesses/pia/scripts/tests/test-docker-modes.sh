@@ -203,11 +203,9 @@ if echo "$DM_ARGS_WS" | grep -qxF "PIA_GUARD_WS=${DIND_WS_TARGET}" && \
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: PIA_GUARD_WS whitelist env wiring changed"; FAIL=$((FAIL + 1))
 fi
-# runc fallback = PRIVILEGED, no host binds without dind-mount. The old
-# enumerated-caps config could not start a single nested container on plain
-# runc / Docker Desktop (seccomp blocks the session-keyring call; /proc/sys
-# is read-only), so the fallback must be exactly '--privileged' — and still
-# must not leak a workspace unless dind-mount asked for one.
+# runc fallback must be exactly '--privileged' (docs/docker.md: an
+# enumerated-caps config starts no nested container on plain runc), and it
+# still must not leak a workspace unless dind-mount asked for one.
 DM_ARGS_RUNC="$(dind_create_args pia-x-dind pia-x "" "")"
 if echo "$DM_ARGS_RUNC" | grep -qxF -- "--privileged" && \
    [ "$(echo "$DM_ARGS_RUNC" | grep -c '^-v$' || true)" = "0" ] && \
@@ -226,9 +224,9 @@ else
 fi
 rm -rf "$DM_WS_DIR"
 
-# The guard is a FILE (docker/pia-dind/guard.sh) baked into the daemon image
-# — a re-embedded heredoc would be unlintable and escape-hell again (the old
-# shape of this code), so its absence from pia.sh is a regression rule.
+# The guard is a FILE (docker/pia-dind/guard.sh) baked into the daemon image;
+# re-embedding it in pia.sh as a heredoc would be unlintable — its absence
+# from pia.sh is a regression rule.
 TOTAL=$((TOTAL + 1))
 if [ -x "$GUARD_SRC" ] && head -1 "$GUARD_SRC" | grep -q '^#!/bin/sh' && ! grep -q 'GUARDEOF' "$AGENTS"; then
     echo -e "  ${GREEN}PASS${NC}: guard ships as an executable file, not embedded in pia.sh"; PASS=$((PASS + 1))
@@ -237,7 +235,7 @@ else
 fi
 
 # nested-container guard: the payload script is valid POSIX shell,
-# carries the current version, and enforces every policy class — the v7 cap
+# carries the current version, and enforces every policy class — the cap
 # allow-list, seccomp strength, exec-time privilege injection, devices,
 # namespace joins, bundle presence, plumbing grafts, local-driver volume
 # options. It installs ITSELF as runc (delegating to '$0.real'),
@@ -577,12 +575,11 @@ else
     echo "$DD_START_LOG" | tail -4 | sed 's/^/      /'
 fi
 
-# Fingerprint trigger: rebuilding the daemon image WITHOUT bumping the
-# version (the exact 'forgot to bump the number' footgun) must still force
-# recreation. We repoint the tag to a rebuilt image (guard.sh comment
-# changed, GUARD_VERSION still 6) and check dind_guard_ok flips to false
-# even though the running daemon's CONTENT check (marker + jq) still passes
-# — isolating the image-id fingerprint as the thing that catches it.
+# Fingerprint trigger: rebuilding the daemon image WITHOUT bumping
+# GUARD_VERSION must still force recreation. Repoint the tag to a rebuilt
+# image whose guard content still passes the marker+jq check, and assert
+# dind_guard_ok flips to false — isolating the image-id fingerprint as the
+# check that catches a forgotten bump.
 if container_is_running "$DD_SIB" 2>/dev/null; then
     ID_ORIG="$(docker image inspect -f '{{.Id}}' "$DIND_TEST_IMAGE" 2>/dev/null)"
     FP_TMP="$(mktemp -d)"
@@ -611,13 +608,11 @@ if container_is_running "$DD_SIB" 2>/dev/null; then
     rm -rf "$FP_TMP"
 fi
 
-# Local-driver VOLUME OPTIONS are mounted by the
-# DAEMON itself — 'docker volume create -o device=…' never appears in the
-# container spec, so bind policing cannot see it. Detection is opts.json
-# beside _data; the refusal must also KILL dockerd, because docker's own
-# rollback unmount of the rbind propagates onto the daemon's /proc (rbind
-# copies it into a peer group) and zombies the daemon. Checked against the
-# real daemon while it is still up; the kill switch ends its life.
+# Local-driver VOLUME OPTIONS are mounted by the DAEMON itself — never visible
+# in a container spec, so bind policing cannot see them. Detection is opts.json
+# beside _data, and the refusal must also KILL dockerd: docker's rollback
+# unmount of the rbind propagates onto the daemon's /proc and zombies it
+# (docs/docker.md). The kill switch ends this check's container.
 if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running" ]; then
     if docker exec "$DD_SIB" docker pull alpine:3.22 > /dev/null 2>&1; then
         if docker exec "$DD_SIB" docker run --rm alpine:3.22 echo ok > /dev/null 2>&1; then
@@ -626,7 +621,7 @@ if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: v3 guard broke an ordinary nested run"; FAIL=$((FAIL + 1))
         fi
         # 'docker exec' calls runc WITHOUT a
-        # bundle — v3 refused it, v4 must pass it through.
+        # bundle — refusing that is a false positive; it must pass through.
         docker exec "$DD_SIB" docker run -d --name pia-test-exec alpine:3.22 sleep 30 > /dev/null 2>&1
         if docker exec "$DD_SIB" docker exec pia-test-exec echo ok > /dev/null 2>&1; then
             TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: nested docker exec is allowed (no exec false-positive)"; PASS=$((PASS + 1))
@@ -651,7 +646,7 @@ if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running
         docker exec "$DD_SIB" sh -c 'rm -f /workspace/v5.txt'
         # Symlinked bind sources resolve at mount time —
         # literal-string policing let 'ln -s / <ws>/link; -v <ws>/link' mount
-        # the daemon root rw. v4 checks the RESOLVED path too.
+        # the daemon root rw; the RESOLVED path must be policed too.
         docker exec "$DD_SIB" sh -c 'ln -sfn / /workspace/.kit-sym; mkdir -p /workspace/sub && ln -sfn /etc /workspace/sub/etc'
         if docker exec "$DD_SIB" docker run --rm -v /workspace/.kit-sym:/mnt alpine:3.22 ls /mnt > /dev/null 2>&1; then
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: symlink bind to / was MOUNTED (TOCTOU open)"; FAIL=$((FAIL + 1))

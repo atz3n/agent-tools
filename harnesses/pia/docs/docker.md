@@ -595,6 +595,17 @@ install, from a client holding **nothing but the daemon's TCP API**:
   does not exist. A dedicated deny-all device subtree would close it
   structurally — open follow-up. User-namespace remapping is the follow-up
   that strengthens this mode.
+- **`docker cp` resolving symlink sources server-side would be a new read
+  channel.** Today moby never resolves them: verified against moby 29, a
+  copied archive carries the **link**, never the target's bytes — file and
+  directory links both come out as link members. If a future moby starts
+  resolving sources daemon-side, a hostile image gets a read channel for
+  daemon-only paths (link to a guard file, read back through any API-driven
+  cp), so `guard-bypass-check.sh` keeps a canary link pointing at the guard's
+  own source and fails if its bytes ever appear. A once-reported "escape into
+  the agent's filesystem" was disproven on repro: extracting the archive and
+  READING the links resolves them against the extractor's own root — plain tar
+  semantics, reader-side, not daemon-side.
 - **`--docker-host` is host root by design.** The banner is a speed bump.
   Authz plugins on the host daemon are hardening only (they fail open).
 - The **agent container's own** mounts (workspace, `--ssh` agent) are not
@@ -632,7 +643,7 @@ install, from a client holding **nothing but the daemon's TCP API**:
 | Files left in the workspace are root-owned | Nested containers write as root (no userns remap). `sudo chown -R` or keep build output out of the bind |
 | `pia run NAME --docker` warns "created with a different --docker mode" | `--docker` is a creation-time option; the existing container keeps its baked-in mode. `pia restart NAME` with the wanted `--docker*` flag to change it |
 | Session's docker **and** network die mid-session; daemon shows `exited` | Guard kill switch (daemon-side mount refusal) — by design terminal for the session. `pia dindlog NAME` shows why; recover BOTH halves in order: `docker start pia-NAME-dind && docker restart pia-NAME` (one-command `pia revive` planned) |
-| `ssh-add -l` in the container: `Error connecting to agent: Connection refused`, but `/tmp/ssh-agent.sock` exists | The mount holds the socket inode from creation time and the agent behind it is gone (issue #18). `pia restart NAME --ssh` re-binds it (conversation carried over, container filesystem reset) — and only if the host agent is alive: check `SSH_AUTH_SOCK=$SSH_AUTH_SOCK ssh-add -l` on the host first |
+| `ssh-add -l` in the container: `Error connecting to agent: Connection refused`, but `/tmp/ssh-agent.sock` exists | The mount holds the socket inode from creation time and the agent behind it is gone. `pia restart NAME --ssh` re-binds it (conversation carried over, container filesystem reset) — and only if the host agent is alive: check `SSH_AUTH_SOCK=$SSH_AUTH_SOCK ssh-add -l` on the host first |
 | `pia` warns `No ssh-agent answers <path>` | The host `SSH_AUTH_SOCK` points at a leftover socket file (previous ssh session, reloaded remote window, restarted agent). Start/reconnect an agent, or point `SSH_AUTH_SOCK` at the live one, then `pia restart NAME --ssh` |
 | `run NAME --ssh` warns `--ssh cannot be applied to it` | The container was created without the socket and Docker cannot add a mount afterwards. `pia restart NAME --ssh` re-creates it with one |
 
@@ -643,8 +654,8 @@ install, from a client holding **nothing but the daemon's TCP API**:
 - **SSH forwarding by bridge instead of mount**: planned; a disposable sidecar
   container holding the fragile mount and re-resolving the agent path per
   connection, so an agent restart is absorbed with no action and the repair
-  never touches the agent container's filesystem. Detection is in place
-  (issue #18); the bridge is the fix.
+  never touches the agent container's filesystem. Detection is in place; the
+  bridge is the fix.
 - **User-namespace remapping** for the daemon: planned; would make
   nested root *not* be real root (root-owned workspace files, weaker DAC
   reach).

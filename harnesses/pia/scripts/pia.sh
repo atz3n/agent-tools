@@ -496,19 +496,16 @@ extract_name_and_options() {
 }
 
 ###################################################################################################
-# SSH AGENT FORWARDING HEALTH (issue #18)
+# SSH AGENT FORWARDING HEALTH
 #
-# A unix socket file is a door; the ssh-agent is whoever stands behind it. A
-# bind mount joins the container's door to the host's door OBJECT (inode), not
-# to the path, so it silently outlives the agent: the file is still there, and
-# every connect() to it is refused. Checking that the file exists ('-S') is not
-# enough — the only check that means anything is a knock.
+# A bind mount joins the container to the socket's INODE, so the file outlives
+# the agent behind it: '-S' proves nothing, only a knock does. Why, and what
+# pia does about it: docs/docker.md.
 ###################################################################################################
 
-# Run a command with a time bound. 'timeout' is coreutils: on Linux it is
-# always there, on stock macOS only as 'gtimeout' when coreutils is installed.
-# Without a bound a wedged agent hangs the CLI: 'ssh-add -l' against a socket
-# that listens but never accepts does not return (measured, not assumed).
+# Run a command with a time bound. 'timeout' is coreutils: on Linux always
+# present, on stock macOS only as 'gtimeout'. Without a bound, a wedged agent
+# hangs the CLI — a socket that listens but never accepts makes ssh-add wait.
 run_bounded() {
     local secs="$1"
     shift
@@ -647,7 +644,6 @@ build_docker_args() {
         echo "$label"
     done < <(project_labels "$name")
 
-    # SSH agent socket
     if [ -n "$SSH_FLAG" ]; then
         # ':-' guards matter: under 'set -u' an unset SSH_AUTH_SOCK would
         # abort build_docker_args mid-recreate and leave the agent without a
@@ -659,7 +655,7 @@ build_docker_args() {
             echo "SSH_AUTH_SOCK=/tmp/ssh-agent.sock"
             # A socket file outlives the agent that made it, and the mount takes
             # whatever stands at the path right now — including nothing. Say so
-            # here instead of letting the session find out (issue #18).
+            # here instead of letting the session find out.
             ssh_agent_alive "${SSH_AUTH_SOCK}" || {
                 log_warn "No ssh-agent answers ${SSH_AUTH_SOCK} — the container gets a socket with nobody behind it."
                 log_warn "Check the host: SSH_AUTH_SOCK=${SSH_AUTH_SOCK} ssh-add -l"
@@ -669,7 +665,6 @@ build_docker_args() {
         fi
     fi
 
-    # Mount directory
     if [ -n "$MOUNT_DIR" ]; then
         if [ ! -d "$MOUNT_DIR" ]; then
             log_error "Mount directory '${MOUNT_DIR}' does not exist."
@@ -891,25 +886,14 @@ wait_dind_ready() {
 }
 
 # ── nested-container guard ───────────────────────────────────────
-# The daemon container is root on the shared kernel (plain-runc hosts run it
-# --privileged just to make nested containers start at all). The guard closes
-# the paths that let a NESTED container widen past the session — without a
-# kernel exploit:
-#   * --privileged / --cap-add SYS_ADMIN|SYS_PTRACE|... (raw disks, virtiofs
-#     shares, ptrace of dockerd itself)
-#   * --pid/--net/--ipc/--uts=host or container: (namespace joins)
-#   * binds of daemon-internal paths (containerd state, overlayfs, runtime
-#     binaries — the tamper route that defeats any API-only policy)
-# It is installed AS the daemon's runc, so every create lands on it — even
-# '--runtime=runc' — and delegates to the real binary at '$0.real'. The
-# docker CLI swallows runtime stderr, so refusals also go to
-# /var/log/pia-dind-guard.log inside the daemon.
-#
-# The policy script is a REAL file (docker/pia-dind/guard.sh): BAKED into
-# the pia-dind image (which build-docker.sh builds from that folder) and
-# installed as the daemon's runc by the image entrypoint. The host copy is
-# how pia.sh learns the policy version — it derives the daemon image tag
-# and the recreate threshold from it, and never builds. Resolution order:
+# The guard is installed as the daemon's runc and refuses nested workloads
+# that would widen past the session; policy, threat model and the refusal-log
+# channel: docs/docker.md. What this file needs to know:
+#   * the policy script is a real file (docker/pia-dind/guard.sh), baked into
+#     the pia-dind image and swapped in as runc by that image's entrypoint;
+#   * the host copy exists only so pia can read the policy version and derive
+#     the daemon image tag from it — pia never builds.
+# Resolution order:
 #   1. $PIA_DIND_GUARD_FILE  (tests, power users)
 #   2. <pia dir>/../docker/pia-dind/guard.sh   (running from a checkout)
 #   3. ~/.pia/lib/pia-dind/guard.sh            (installed by install-pia.sh)
@@ -960,14 +944,10 @@ dind_image_ref() {
     printf '%s\n' "${DIND_IMAGE_DEFAULT}:guard-v$v"
 }
 
-# Ensure the daemon image exists locally. The CLI NEVER BUILDS: the
-# pia-dind image is produced by scripts/build-docker.sh, in the same pass
-# as the agent image — and that agent image is itself only obtainable
-# there, so a usable CLI already implies both images were built. A missing
-# daemon image is therefore a setup problem, named as such (fail-closed).
-# A user-provided PIA_DIND_IMAGE is the exception: it is a normal (pullable)
-# image reference, so pulling it on demand is expected behavior — and
-# guard verification still gates whatever it points at.
+# Ensure the daemon image exists locally. pia NEVER BUILDS, so a missing
+# image is a setup problem, named as such (fail-closed). A user-provided
+# PIA_DIND_IMAGE is pulled on demand — guard verification still gates
+# whatever it points at.
 ensure_dind_image() {
     local ref
     ref="$(dind_image_ref)" || {
@@ -989,17 +969,12 @@ ensure_dind_image() {
     return 1
 }
 
-# True when the running daemon may be REVIVED. Two independent checks:
-#   * CONTENT (state): the effective runc still carries the expected guard
-#     marker and jq is present — catches tampering with the container's
-#     writable layer (runc swapped for a non-guard), which provenance alone
-#     would not see, and is the ONLY real gate for a PIA_DIND_IMAGE we did
-#     not build.
-#   * FINGERPRINT (provenance): the daemon was created from the CURRENT
-#     image — docker assigns a new image id on every rebuild, so a stale
-#     daemon is caught EVEN IF the policy version string was not bumped.
-#     This is why the version marker is provenance, not the decision: the
-#     "remember to bump the number" footgun is gone.
+# True when the running daemon may be REVIVED — on two independent grounds,
+# because neither alone is trusted: CONTENT (the effective runc still carries
+# the guard marker and jq exists: catches a tampered writable layer, and the
+# only real gate for a PIA_DIND_IMAGE pia did not build) and FINGERPRINT
+# (created from the current image id, so a stale daemon is caught even when
+# the version string was never bumped). Both, and why: docs/docker.md.
 dind_guard_ok() {
     local v
     v="$(dind_guard_version)" || return 1
@@ -1021,12 +996,10 @@ dind_daemon_image_current() {
     [ -n "$want" ] && [ "$want" = "$have" ]
 }
 
-# Post-start tamper-proofing of the DAEMON BINARIES the entrypoint could not
-# reach: it runs before dockerd, but the dind machinery downloads containerd
-# during startup, and docker 29 embeds containerd in dockerd — so pin
-# whatever the running processes ACTUALLY executed (readlink /proc/*/exe),
-# plus the usual /usr/local/bin names. The guard files themselves are made
-# immutable by the image entrypoint (they exist before dockerd starts).
+# Post-start immutability for binaries the entrypoint could not reach: it runs
+# before dockerd, and docker 29 embeds containerd in dockerd — so pin what the
+# running processes actually executed. Why +i cannot be baked into the image:
+# docs/docker.md.
 harden_dind_toolchain() {
     docker exec "$1" sh -c '
         for d in /proc/[0-9]*; do
@@ -1046,15 +1019,9 @@ harden_dind_toolchain() {
 # without touching Docker). Args: <daemon-name> <agent-name> <workspace>
 # <runtime>.
 #
-# The daemon gets NO host filesystem mounts by default: build contexts stream
-# over TCP from the agent's docker client, so the daemon's MOUNTED view of
-# the host is empty. (Reach is a separate question: with sysbox/gVisor the
-# two coincide; on plain runc the privileged fallback can mount host disks —
-# see the threat model in docs/docker.md.) The one mount exception is
-# 'dind-mount': its third argument is the resolved workspace path — exactly
-# one bind, at the same path the agent sees, and rprivate so mounts created
-# inside nested containers can never propagate back into the host mount
-# namespace.
+# No host mounts by default — contexts stream over TCP, so the daemon's mounted
+# view of the host is empty. 'dind-mount' adds exactly one bind, at the path
+# the agent sees, rprivate so a nested mount can never propagate back out.
 dind_create_args() {
     local dind="$1" agent="$2" workspace="$3" runtime="$4"
     local label
@@ -1072,31 +1039,11 @@ dind_create_args() {
     if [ -n "$runtime" ]; then
         echo "--runtime"; echo "$runtime"
     else
-        # Plain runc host (no sysbox/gVisor) — e.g. Docker Desktop on macOS.
-        # --privileged is not a style choice here, it is the ONLY
-        # configuration in which nested containers start at all (verified on
-        # Docker Desktop, linuxkit 7.0.14/arm64, with docker:29-dind /
-        # runc 1.5.2 and with crun):
-        #   * the outer default seccomp profile answers
-        #     keyctl(KEYCTL_JOIN_SESSION_KEYRING) with EPERM (Docker's
-        #     mitigation for the session-keyring kernel CVEs). Seccomp is
-        #     inherited and can only be tightened, so NO inner flag can
-        #     undo it — every nested 'docker run' dies with 'unable to join
-        #     session keyring' unless the DAEMON container itself escapes
-        #     the profile (privileged = seccomp unconfined).
-        #   * /proc/sys is mounted read-only in an unprivileged container,
-        #     so the nested daemon cannot set up bridge networking (the
-        #     per-interface disable_ipv6 sysctl write fails).
-        # An enumerated-caps fallback was tried first and runs NOTHING on
-        # such hosts, so it is gone; privileged is also the documented
-        # upstream requirement for docker:dind. This is host-kernel root:
-        # a loud warning is printed at startup. It also erases the
-        # filesystem boundary — a nested --privileged -v /dev:/dev
-        # container can mount the host disks outright, and on Docker
-        # Desktop the daemon's CAP_SYS_ADMIN alone can mount the VM's
-        # virtiofs tags (all macOS file-sharing folders, /Users included,
-        # read-write; verified). For a real boundary install sysbox or
-        # gVisor. See the threat model in docs/docker.md.
+        # Plain runc host (no sysbox/gVisor): --privileged is not a style
+        # choice — it is the only configuration in which nested containers
+        # start at all, and it is host-kernel root, which is why a loud
+        # warning goes out at startup. Evidence and blast radius:
+        # docs/docker.md.
         echo "--privileged"
     fi
 
@@ -1106,14 +1053,11 @@ dind_create_args() {
         echo "${workspace}:${DIND_WS_TARGET}:rprivate"
     fi
 
-    # Unauthenticated plain TCP inside the shared network namespace only;
-    # the port is never published on the host. Anything in the agent's netns
-    # controls THIS daemon — accepted: the agent owns it, that is the point.
-    # DOCKER_TLS_CERTDIR='' stops the dind image from generating TLS certs
-    # and listening on 2376, and --tls=false is the explicit intent dockerd
-    # demands for an unauthenticated socket (it otherwise slows startup and
-    # deprecation-warns). The in-container client uses the unix socket.
-    # (printf, not echo: 'echo "-e"' would be swallowed as an echo flag)
+    # Loopback-only and never published; anything in the agent's netns controls
+    # THIS daemon — accepted, the agent owns it. DOCKER_TLS_CERTDIR='' plus
+    # --tls=false is the explicit intent dockerd demands for an
+    # unauthenticated socket. (printf, not echo: 'echo "-e"' is swallowed as
+    # an echo flag.)
     printf '%s\n' "-e"
     echo "DOCKER_TLS_CERTDIR="
     # The bind whitelist the image entrypoint writes into the guard's conf:
@@ -1128,18 +1072,15 @@ dind_create_args() {
     # Loopback, not 0.0.0.0. The agent reaches the API
     # through the SHARED netns (127.0.0.1:2375) and the in-daemon client
     # uses the unix socket — but nested containers get their own netns, so
-    # they can no longer dial the daemon API directly through the bridge.
+    # they cannot dial the daemon API directly through the bridge.
     # (Published-port forwarding still works: docker-proxy dials loopback.)
     echo "--host=tcp://127.0.0.1:2375"
     echo "--tls=false"
 }
 
 # Create (or revive) the throwaway daemon sibling of an agent and wait until
-# its API answers. Second argument is the workspace to bind into the daemon
-# ('dind-mount' only; empty = the daemon sees nothing of the host — see
-# dind_create_args). This is the pia CLI's job — the agent must never be
-# able to spawn its own daemon, and the entrypoint only ever waits for one
-# that already exists.
+# its API answers; workspace argument: see dind_create_args. An agent must
+# never be able to spawn its own daemon — only the CLI creates one.
 start_dind_sibling() {
     local name="$1"
     local workspace="${2:-}"
@@ -1463,7 +1404,7 @@ attach_session() {
     docker exec ${exec_args} "$id" pi --continue || rc=$?
     trap - HUP INT TERM
 
-    # Session ended — stop the container, as when pi used to be the entrypoint.
+    # Session ended — stop the container.
     # Exit codes 125-127 mean the exec itself could not run pi; leave the
     # container running in that case so nothing is lost.
     case "$rc" in
@@ -1480,7 +1421,7 @@ attach_session() {
 }
 
 ###################################################################################################
-# SESSION-PRESERVING RESTART (issue #15)
+# SESSION-PRESERVING RESTART
 ###################################################################################################
 
 # Where pi keeps its conversation state inside the container (the image runs
@@ -1650,13 +1591,11 @@ cmd_create() {
     DEBUG_FLAG="${DEBUG_FLAG:-$(echo "$result" | cut -d'|' -f6)}"
     DOCKER_MODE="$(echo "$result" | cut -d'|' -f7)"
 
-    # Handle help flag
     if [ "$help_req" -eq 1 ]; then
         usage
         exit 0
     fi
 
-    # Handle invalid option
     if [ "$invalid_opt" -eq 1 ]; then
         log_error "Unknown option: $(echo "$*" | grep -oE '(-[^ ]|--[^ ])' | head -1)"
         log_error "Run '$(basename "$0") create --help' for usage."
@@ -1680,7 +1619,6 @@ cmd_create() {
     # container or image is touched.
     validate_docker_request || exit 1
 
-    # Generate name if not provided, otherwise ensure prefix
     if [ -z "$name" ]; then
         name="$(generate_random_name)"
     else
@@ -1698,7 +1636,6 @@ cmd_create() {
         exit 1
     fi
 
-    # Validate image exists
     if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
         log_error "Image '${IMAGE_NAME}' not found."
         log_error "Build it first: cd ../docker && ./build-docker.sh"
@@ -1709,7 +1646,6 @@ cmd_create() {
     # throwaway daemon BEFORE the agent — the agent joins its netns.
     prepare_dind_daemon "$name" || exit 1
 
-    # Create (without starting)
     log_info "Creating agent container '${name}' from image '${IMAGE_NAME}' (not started)..."
     local docker_args=()
     while IFS= read -r arg; do
@@ -1747,13 +1683,11 @@ cmd_run() {
     DEBUG_FLAG="${DEBUG_FLAG:-$(echo "$result" | cut -d'|' -f6)}"
     DOCKER_MODE="$(echo "$result" | cut -d'|' -f7)"
 
-    # Handle help flag
     if [ "$help_req" -eq 1 ]; then
         usage
         exit 0
     fi
 
-    # Handle invalid option
     if [ "$invalid_opt" -eq 1 ]; then
         log_error "Unknown option: $(echo "$*" | grep -oE '(-[^ ]|--[^ ])' | head -1)"
         log_error "Run '$(basename "$0") run --help' for usage."
@@ -1777,14 +1711,12 @@ cmd_run() {
     # container or image is touched.
     validate_docker_request || exit 1
 
-    # Generate name if not provided, otherwise ensure prefix
     if [ -z "$name" ]; then
         name="$(generate_random_name)"
     else
         name="$(ensure_prefix "$name")"
     fi
 
-    # Check if container already exists
     if container_exists "$name"; then
         if container_is_running "$name"; then
             log_error "Container '${name}' is already running."
@@ -1817,7 +1749,7 @@ cmd_run() {
             fi
             # Same story for the SSH socket — a creation-time mount that Docker
             # cannot add afterwards. '--ssh' on such a container is otherwise
-            # accepted and silently does nothing (issue #18).
+            # accepted and silently does nothing.
             if [ -n "${SSH_FLAG:-}" ] && [ -z "$(container_ssh_mount "$name")" ]; then
                 log_warn "Container '${name}' was created without an SSH socket — --ssh cannot be applied to it."
                 log_warn "Re-create it with 'pia restart ${name} --ssh'."
@@ -1838,7 +1770,6 @@ cmd_run() {
         fi
     fi
 
-    # Validate image exists
     if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
         log_error "Image '${IMAGE_NAME}' not found."
         log_error "Build it first: cd ../docker && ./build-docker.sh"
@@ -1849,7 +1780,6 @@ cmd_run() {
     # throwaway daemon BEFORE the agent — the agent joins its netns.
     prepare_dind_daemon "$name" || exit 1
 
-    # Build and run
     log_info "Starting agent container '${name}' from image '${IMAGE_NAME}'..."
     local docker_args=()
     while IFS= read -r arg; do
@@ -1902,7 +1832,6 @@ cmd_stop() {
         esac
     done
 
-    # Ensure prefix on custom name
     name="$(ensure_prefix "$name")"
 
     if [ -z "$name" ]; then
@@ -1951,7 +1880,6 @@ cmd_rm() {
         esac
     done
 
-    # Ensure prefix on custom name
     name="$(ensure_prefix "$name")"
 
     if [ -z "$name" ]; then
@@ -2059,13 +1987,11 @@ cmd_restart() {
     local fresh_flag
     fresh_flag="$(echo "$result" | cut -d'|' -f9)"
 
-    # Handle help flag
     if [ "$help_req" -eq 1 ]; then
         usage
         exit 0
     fi
 
-    # Handle invalid option
     if [ "$invalid_opt" -eq 1 ]; then
         log_error "Unknown option: $(echo "$*" | grep -oE '(-[^ ]|--[^ ])' | head -1)"
         log_error "Run '$(basename "$0") restart --help' for usage."
@@ -2082,7 +2008,6 @@ cmd_restart() {
     # Usage-level --docker checks (mode + workspace) come first.
     validate_docker_request || exit 1
 
-    # Ensure prefix on custom name
     name="$(ensure_prefix "$name")"
 
     if [ -z "$name" ]; then
@@ -2096,14 +2021,13 @@ cmd_restart() {
         exit 1
     fi
 
-    # Validate image exists
     if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
         log_error "Image '${IMAGE_NAME}' not found."
         log_error "Build it first: cd ../docker && ./build-docker.sh"
         exit 1
     fi
 
-    # Decide what 'restart' means for this call (issue #15): options the
+    # Decide what 'restart' means for this call: options the
     # caller did NOT pass keep the container's current values, so plain
     # 'pia restart NAME' never recreates. Only options that actually
     # CONTRADICT the container config force a recreate — mounts, the SSH
@@ -2136,7 +2060,7 @@ cmd_restart() {
     # A forwarded agent socket outlives the agent that created it: the mount
     # holds the socket the host path pointed at when the container was made, so
     # a recreate is the only thing that can re-bind it — and the flag diff
-    # cannot see it, because the flag is unchanged (issue #18).
+    # cannot see it, because the flag is unchanged.
     if [ -n "$cur_ssh" ] && ssh_needs_rebind "$name"; then
         flags_changed="yes"; changed_list="${changed_list:+$changed_list, }ssh (stale agent socket)"
     fi
@@ -2175,7 +2099,6 @@ cmd_restart() {
         log_warn "and any throwaway Docker daemon — images built inside it are lost."
     fi
 
-    # Stop the existing container
     log_info "Stopping container '${name}'..."
     log_cmd "docker stop ${name}"
     docker stop "$name" > /dev/null 2>&1 || true
@@ -2193,7 +2116,6 @@ cmd_restart() {
         fi
     fi
 
-    # Remove the container
     log_info "Removing container '${name}'..."
     log_cmd "docker rm ${name}"
     docker rm "$name" > /dev/null 2>&1 || true
@@ -2225,7 +2147,6 @@ cmd_restart() {
         exit 1
     }
 
-    # Start a fresh container with the same name
     log_info "Starting fresh agent container '${name}' from image '${IMAGE_NAME}'..."
     local docker_args=()
     while IFS= read -r arg; do
@@ -2282,14 +2203,12 @@ cmd_exec() {
                 if [ -z "$name" ]; then
                     name="$1"
                 else
-                    # Append all remaining args as the command
                     cmd="${cmd:+$cmd }$1"
                 fi
                 shift ;;
         esac
     done
 
-    # Ensure prefix on custom name
     name="$(ensure_prefix "$name")"
 
     if [ -z "$name" ]; then
@@ -2737,24 +2656,19 @@ monitor_dashboard() {
     while [ "${#rule}" -lt "$(( w - 1 ))" ]; do rule+="$CHART_RULE"; done
     # a full-width row is ' ' + label(lw) + spark(spark_w) = w-1 — the last
     # column stays empty, since anything that touches it wraps and a wrapped
-    # frame drifts. sparks no longer shrink while short on samples ('.'
-    # placeholders hold the width), so this budget is now always exercised.
     spark_w=$(( w - lw - 2 )); [ "$spark_w" -lt 8 ] && spark_w=8
     # The net row prints 'rx ' + spark + ' tx ' + spark after the label column,
-    # so half_w is HALF of what is left AFTER those seven characters, not half
-    # of spark_w. At 100 columns the old (spark_w / 2) made the row 106 wide:
-    # it wrapped, the explicit \n then scrolled one line per frame, and every
-    # next frame drew over a screen shifted by one — the 'duplicated net row'
-    # and ghosted tails a wide terminal produced.
-    # 'rx ' + ' tx ' cost 7 columns; halves of floor((spark_w-7)/2) keep the
-    # full-width net row at 1 + lw + 7 + 2*half_w ≤ w-1 as well
+    # so half_w is HALF of what is left AFTER those 7 columns, not half of
+    # spark_w — a row wider than the terminal wraps, the explicit \n then
+    # scrolls a line per frame, and every next frame draws over a screen
+    # shifted by one.
+    # 1 + lw + 7 + 2*half_w must stay ≤ w-1.
     half_w=$(( (spark_w - 7) / 2 )); [ "$half_w" -lt 4 ] && half_w=4
     bar_w=$(( spark_w / 2 )); [ "$bar_w" -lt 8 ] && bar_w=8
     [ "$bar_w" -gt 24 ] && bar_w=24
 
-    # Fixed overhead of the frame is 11 lines (the tok row under net counts);
-    # whatever is left is destination
-    # rows, capped so a huge terminal does not get 60 mostly-empty rows.
+    # Whatever is left of the terminal after the fixed frame overhead is
+    # destination rows, capped so a huge terminal does not get rows of nothing.
     rows=$(( CHART_LINES - 11 ))
     [ "$rows" -lt 1 ] && rows=1
     [ "$rows" -gt "$CHART_ROWS" ] && rows="$CHART_ROWS"
@@ -2941,7 +2855,6 @@ cmd_sh() {
         esac
     done
 
-    # Ensure prefix on custom name
     name="$(ensure_prefix "$name")"
 
     if [ -z "$name" ]; then
@@ -3136,7 +3049,6 @@ cmd_monitor() {
         [ -t 1 ] && chart="yes" || chart="no"
     fi
 
-    # Ensure prefix on custom name
     name="$(ensure_prefix "$name")"
 
     if [ -z "$name" ]; then
@@ -3321,7 +3233,6 @@ cmd_urls() {
         shift
     done
 
-    # Ensure prefix on custom name
     name="$(ensure_prefix "$name")"
 
     if [ -z "$name" ]; then
@@ -3684,7 +3595,6 @@ cmd_keep() {
         exit 1
     fi
 
-    # Ensure prefix on custom name
     name="$(ensure_prefix "$name")"
 
     # Accept the kept name directly (e.g. 'pia-keep-zzz') as the argument too

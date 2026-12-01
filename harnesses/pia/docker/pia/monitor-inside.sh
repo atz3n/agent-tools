@@ -60,17 +60,11 @@ FIELDS='-e frame.time -e ip.dst -e ipv6.dst -e tls.handshake.extensions_server_n
 # Set while a capture is running so the signal handler below can stop it.
 CAPTURE_PID=""
 
-# Interrupted while reading the capture: kill the capture with us. This works
-# precisely because the capture is a background process whose output we read
-# (see capture()) — bash runs this trap between lines instead of waiting for
-# the capture to finish on its own. The 'wait' is not decoration: PID 1 of this
-# image is 'sleep infinity', which never reaps, so a killed tshark we did not
-# wait for would sit in the container as a <defunct> entry for the rest of the
-# container's life and inflate the 'pids' column of the next monitor. (A helper
-# that is itself SIGKILLed never gets to reap: its capture is orphaned, keeps
-# running until its own '-a duration:' expires — which is exactly why callers
-# never start this with an unbounded duration — and then lingers as a harmless
-# <defunct> entry.)
+# Interrupted while reading the capture: kill the capture with us. The 'wait' is
+# not decoration — PID 1 of this image is 'sleep infinity', which never reaps,
+# so an unwaited tshark stays <defunct> for the container's whole life and
+# inflates the 'pids' column of every later monitor. Callers therefore never
+# start this with an unbounded duration: a SIGKILLed helper cannot reap.
 stop_capture() {
     if [ -n "$CAPTURE_PID" ]; then
         kill "$CAPTURE_PID" 2>/dev/null || true
@@ -102,15 +96,12 @@ cpu_usec() {
 
 # '<used> <limit>', limit may be 'max'.
 #
-# 'used' is NOT the raw usage counter: memory.current also counts the page
-# cache charged to this cgroup, so after a read-heavy spell (an agent that
-# curl'd the internet for an hour) the container 'uses' 12 GiB while its
-# processes hold ~1 GiB — the rest is kernel page cache the kernel hands back
-# the moment anything needs it. That is not 'in use', so the reclaimable part
-# is subtracted, exactly like 'docker stats': usage minus inactive_file on
-# v2, usage minus total_inactive_file on v1. (What the agent inside sees via
-# /proc/meminfo is yet another basis — HOST-WIDE, since there is no lxcfs —
-# which is why its numbers never match the monitor either way.)
+# 'used' is NOT the raw counter: memory.current also carries the page cache
+# charged to this cgroup, which the kernel hands back the moment anything needs
+# it. The reclaimable part is subtracted, as 'docker stats' does: usage minus
+# inactive_file (v2) / total_inactive_file (v1). What the agent sees via
+# /proc/meminfo is a third basis — host-wide, there is no lxcfs — so its numbers
+# never match the monitor either way.
 mem_bytes() {
     local used limit stat="" key="" cache
     if [ -r "$CG/memory.current" ]; then
@@ -172,8 +163,7 @@ human() {
     }'
 }
 
-# Token counts with a decimal k/M suffix — 262.1k reads better in a header
-# than 262144, and tokens are never binary-sized.
+# Token counts with a decimal k/M suffix — tokens are never binary-sized.
 human_tok() {
     awk -v n="$1" 'BEGIN {
         if (n >= 1000000) printf "%.1fM", n / 1000000
@@ -185,21 +175,15 @@ human_tok() {
 # ---------------------------------------------------------------------------
 # token usage — the other half of 'what is this agent costing'
 #
-# pi writes every assistant message's usage into its session JSONLs under
-# ~/.pi/agent/sessions; tok_usage prints '<in> <cache> <out> <cost>' CUMULATED
-# ACROSS ALL SESSIONS the container stores — the running one plus every
-# session it has ever had. Input is split the way pi's own /usage shows it:
-# uncached prompt tokens ('in') and cache reads ('cache') are different money,
-# and after an agent has settled into a session the cached side dwarfs the
-# other — lumping them together hid what is actually being paid for.
-# They live on the container's own filesystem, so the total survives
-# stop/start and 'pia resume' and ends with 'pia remove' — the ledger of this
-# container's agent, which is the question the monitor answers. Cost is
-# whatever the providers reported (0 for local models). Files are summed one
-# jq call each: the newest line of a LIVE session can be half-written, and a
-# per-file parse error must cost that file's tail, never the whole ledger.
-# Without jq (a stripped image) the fields report -1 and the host shows
-# 'tok ?'.
+# tok_usage prints '<in> <cache> <out> <cost>' CUMULATED over every session
+# JSONL the container stores, so it survives stop/start and 'pia resume' and
+# ends with 'pia remove'. 'in' and 'cache' are separate because they are
+# separate money. Cost is whatever the providers reported (0 for local models).
+# One jq call per file: the newest line of a LIVE session can be half-written,
+# and a parse error must cost that file's tail, never the whole ledger. Without
+# jq (a stripped image) the fields report -1 and the host shows 'tok ?'.
+# ---------------------------------------------------------------------------
+
 tok_usage() {
     local dir="${PIA_PI_SESSIONS:-$HOME/.pi/agent/sessions}" f
     command -v jq >/dev/null 2>&1 || { echo "-1 -1 -1 -1"; return 0; }
@@ -302,8 +286,6 @@ capture() {
     local duration="${1:-}" stream="${2:-0}"
     local rc=0
 
-    # -Q quiet, -i interface, -n no DNS lookup, -l flush per packet,
-    # -t a wall-clock timestamps, -a duration stop after N seconds.
     # tshark's own warnings go to /dev/null so a cycle stays readable; a real
     # failure is reported by report_capture_failure() with the original message.
     local args=(-Q -i "$IFACE" -n -l -t a -Y "$FILTER" -T fields -E separator='|' $FIELDS)

@@ -22,8 +22,8 @@
  *
  * Provider 2: mlx-serve — a native dynamic provider. Discovers chat models
  * from mlx-serve's catalog (GET /mlx-serve/v1/models, proxied), so loading
- * or renaming a local model no longer requires a config edit and an image
- * rebuild. Why a native provider with `fetchModels` instead of a static
+ * or renaming a local model needs no config edit and no image rebuild.
+ * Why a native provider with `fetchModels` instead of a static
  * models.json list:
  * - pi persists what `fetchModels` returns to the model store and restores
  *   it on the next startup's offline refresh pass. Print mode

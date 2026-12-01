@@ -1616,10 +1616,10 @@ else
 fi
 
 # =============================================================================
-# SECTION 19: SSH agent forwarding health (issue #18)
+# SECTION 19: SSH agent forwarding health
 # =============================================================================
 echo ""
-echo -e "${YELLOW}=== SECTION 19: SSH agent forwarding health (issue #18) ===${NC}"
+echo -e "${YELLOW}=== SECTION 19: SSH agent forwarding health ===${NC}"
 
 eval "$(sed -n '/^run_bounded/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^ssh_agent_alive/,/^}/p' "$AGENTS")"

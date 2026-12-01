@@ -25,10 +25,6 @@ TARGET_DIR="$HOME/.local/bin"
 # MAIN
 ###################################################################################################
 
-# Target dir is not announced separately — each 'Installed:' line below
-# already carries the full path.
-
-# Ensure target directory exists
 mkdir -p "${TARGET_DIR}"
 
 for script in "${SCRIPTS[@]}"; do
@@ -45,8 +41,6 @@ for script in "${SCRIPTS[@]}"; do
     fi
 done
 
-# Only worth a line if it is actually a problem — the target dir is already
-# printed above, so no repeating "done" message.
 case ":${PATH}:" in
     *":${TARGET_DIR}:"*) ;;
     *) echo "[WARN] ${TARGET_DIR} is not in your PATH — add it to call 'pia' directly." ;;

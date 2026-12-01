@@ -83,7 +83,7 @@ COPY harnesses/pia/configs/cli.config.json /root/.playwright/cli.config.json
 
 # pi provider extension: registers both llm-proxy-backed providers — the
 # openrouter built-in endpoint override and the dynamic mlx-serve model
-# discovery (issue #14) — so no models.json is needed and LLM_PROXY_URL /
+# discovery — so no models.json is needed and LLM_PROXY_URL /
 # LLM_PROXY_TOKEN are the only inference configuration.
 # Pattern copy on purpose: the extension's __test__/ folder (node --test
 # unit tests) must stay out of the image.

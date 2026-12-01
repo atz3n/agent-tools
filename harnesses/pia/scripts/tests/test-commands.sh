@@ -88,8 +88,8 @@ capture_output run first-name second-name third-name
 assert_output_not_contains "Unknown option" "$CAPTURED_OUTPUT" "run with multiple positional args should take first as name"
 
 # --- Error: --mount as the last argument has no value ---
-# Must be a hard error: warn-and-continue used to create a random-named
-# container without the requested mount (and outside the test cleanup).
+# A missing value must be a hard error: continuing would create a random-named
+# container without the requested mount, outside the test cleanup.
 
 capture_output run --mount
 assert_exit_code 1 "$CAPTURED_EXIT" "run --mount without value should exit 1"
@@ -414,7 +414,7 @@ fi
 fi
 
 # =============================================================================
-# SECTION 3b2: '--ssh' on a stopped container that cannot get the mount (issue #18)
+# SECTION 3b2: '--ssh' on a stopped container that cannot get the mount
 # =============================================================================
 if should_run_section "run"; then
 echo ""
@@ -1054,7 +1054,7 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# --- Issue #15: session-preserving restart branches -------------------------
+# --- session-preserving restart branches ----------------------------------------
 
 # (a) restart with NO options on a container whose (empty) run config already
 #     matches → resume in place: same container, no stop/rm/run flow.
@@ -1197,8 +1197,8 @@ fi
 
 # (e) carry-over: a flag change unrelated to the mount must NOT drop the
 #     existing /workspace mount — unspecified options inherit the container's
-#     current config. Also guards the 'set -u' crash when SSH_AUTH_SOCK is
-#     unset (build_docker_args used to abort mid-recreate and lose the agent).
+#     current config. Also guards the 'set -u' crash on an unset
+#     SSH_AUTH_SOCK, which would abort the recreate mid-way and lose the agent.
 R15_INH="pia-test-restart-inherit-$$"
 register_test_container "$R15_INH"
 docker rm -f "$R15_INH" > /dev/null 2>&1 || true
@@ -2623,8 +2623,8 @@ fi
 
 # --- the monitor ends by itself when the container stops ---------------------
 
-# Raw mode used to be one endless 'docker exec', which simply hung here. It now
-# runs in chunks, so the loop notices the container is gone within a chunk.
+# Raw mode runs 'docker exec' in chunks, so the loop notices a vanished
+# container within one chunk instead of hanging.
 bash "$AGENTS" monitor "$MON_LIVE" --raw < /dev/null > "$MON_LIVE_DIR/gone.log" 2>&1 &
 MON_LIVE_PID=$!
 sleep 2

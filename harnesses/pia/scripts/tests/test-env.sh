@@ -85,9 +85,8 @@ else
     ENV_TEST="pia-test-env"
     register_test_container "$ENV_TEST"
 
-    # timeout kills the attaching client mid-session and pia stops the
-    # container with it — 'docker start' revives the idle entrypoint so the
-    # exec checks see the container config (same pattern as the checks below).
+    # the timeout killed the attaching client, so pia stopped the container —
+    # 'docker start' revives the idle entrypoint before the exec checks
     timeout 10 bash "$AGENTS" run "$ENV_TEST" -e PIA_TEST_ENV=hello < /dev/null > /dev/null 2>&1 || true
     docker start "$ENV_TEST" > /dev/null 2>&1 || true
 
@@ -102,9 +101,6 @@ else
     assert_output_contains "fromhost" "$PT_VAL" "bare -e forwards the host value"
 
     # Recreate (forced by the --ssh flag change) without -e carries the env.
-    # The timeout kills the attaching client mid-session and pia stops the
-    # container with it — 'docker start' revives the idle entrypoint so the
-    # exec checks see the NEW container config, not a stopped container.
     timeout 15 bash "$AGENTS" restart "$ENV_TEST" --ssh < /dev/null > /dev/null 2>&1 || true
     docker start "$ENV_TEST" > /dev/null 2>&1 || true
     INH_EXEC=$(timeout 5 bash "$AGENTS" exec "$ENV_TEST" printenv PIA_TEST_ENV < /dev/null 2>&1) || true

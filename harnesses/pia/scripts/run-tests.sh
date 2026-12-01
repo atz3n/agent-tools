@@ -14,7 +14,6 @@ PASS=0
 FAIL=0
 TOTAL=0
 
-# Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -94,7 +93,6 @@ capture_output() {
     CAPTURED_EXIT=$?
     CAPTURED_OUTPUT=$(cat "$tmpout")
     rm -f "$tmpout"
-    # Detect timeout (exit 124) and report it
     if [ "$CAPTURED_EXIT" -eq 124 ]; then
         echo -e "  ${YELLOW}TIMEOUT${NC}: Command exceeded ${CAPTURE_TIMEOUT}s" >&2
     fi
@@ -120,17 +118,15 @@ done
 should_run_section() {
     local section_cmd="$1"
 
-    # No filter means run all sections
     if [ ${#FILTERED_COMMANDS[@]} -eq 0 ]; then
         return 0
     fi
 
-    # "general" sections always run (they test CLI parsing, not Docker)
+    # CLI-parsing sections are not Docker commands; they always run
     if [ "$section_cmd" = "general" ]; then
         return 0
     fi
 
-    # Check if any filtered command matches
     for cmd in "${FILTERED_COMMANDS[@]}"; do
         if [ "$cmd" = "$section_cmd" ]; then
             return 0

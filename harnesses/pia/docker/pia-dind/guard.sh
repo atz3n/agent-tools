@@ -1,61 +1,32 @@
 #!/bin/sh
 # pia-dind-guard GUARD_VERSION=1
 #
-# Nested-container policy guard for pia's throwaway Docker daemons.
+# Nested-container policy guard for pia's throwaway Docker daemons. It runs AS
+# the daemon's 'runc' (the real binary is '$0.real'), so every nested create
+# and exec passes through it — including '--runtime=runc'. Every decision reads
+# the spec through jq, never text patterns; a missing jq or an unparsable
+# config.json refuses (fail-closed) — there is no fallback parser. The
+# kernel-side checks deliberately do not use JSON: they observe what the kernel
+# actually mounted, which no parser can tell.
 #
-# It runs AS the daemon's 'runc' (the real binary is '$0.real'), so every
-# nested container create/exec passes through it — including
-# '--runtime=runc'. It reads the OCI config.json from the bundle and refuses
-# privileged/capped/device/host-namespace/out-of-policy-bind workloads; the
-# policy table lives in docs/docker.md.
+# Policy table, threat model, and the reasoning behind every refusal:
+# docs/docker.md.
 #
-# Policy summary:
-#  * capabilities are an ALLOW-list: only Docker's default cap set is
-#    permitted. A deny-list is unsafe — an unconfined container with BPF +
-#    PERFMON is an arbitrary kernel-memory read primitive, and new capability
-#    names must be refused by construction.
-#  * the seccomp section must be present and deny-by-default
-#    (SCMP_ACT_ERRNO/KILL*). An omitted section (seccomp=unconfined) or a
-#    default-ALLOW profile would let that primitive through.
-#  * exec is policed, not passed through: 'docker exec --privileged' injects
-#    every cap and 'runc exec -f' replaces the process config wholesale, so
-#    exec CAN exceed create-time bounds — both channels are checked.
-#  * bind sources are checked as written and as the kernel resolves them, then
-#    kernel-pinned (see below); daemon plumbing files are accepted only in
-#    docker's own shape (own container id, canonical destination).
-#  * refusals write the runtime log in runc's own logrus format
-#    ({"level","msg","time"}) — the shape containerd parses and surfaces to
-#    the client; JSON is built by jq so a reason with quotes or backslashes
-#    stays parsable.
+# The GUARD_VERSION marker on line 2 IS the policy version: the image tag
+# derives from it and 'pia' verifies a running daemon carries it.
 #
-# Baking, with verification: this file ships in the pia-dind image (built
-# from this folder, FROM digest-pinned docker:29-dind) and the image's
-# entrypoint installs it as runc at container start. The GUARD_VERSION
-# marker on line 2 IS the policy version — the image tag is derived from it
-# and 'pia' verifies a running daemon carries it.
-#
-# Parsing is jq's job: every decision reads the spec through jq queries, not
-# text patterns — immune to whitespace/key-order drift in future containerd
-# serializers. If jq is missing or config.json unparsable the guard REFUSES
-# (fail-closed); there is no fallback text parser. The kernel-side checks
-# (pin mounts, /proc/self/mountinfo verification) deliberately do NOT use
-# JSON — they observe what the kernel actually mounted, which no parser can.
-#
-# Constraints: POSIX sh + busybox applets + jq only (the daemon is Alpine;
-# no bash, no coreutils, no python). Keep 'sh -n' clean; the test suite
-# lint-checks this file directly (tests/test-docker-modes.sh).
-#
+# Constraints: POSIX sh + busybox applets + jq only (the daemon is Alpine; no
+# bash, no coreutils, no python). 'sh -n' must stay clean — the test suite
+# lint-checks this file directly.
 REAL="${0}.real"
 pins=""
 CONF=/usr/local/etc/pia-dind-guard.conf
 LOGF=/var/log/pia-dind-guard.log
 JQ=/usr/bin/jq
-# die() writes the runtime log so the refusal reason reaches the client.
-# Containerd ≥2.x (shim v2) parses that file in runc's own logrus format
-# ({"level":"error","msg":...,"time":...}) and surfaces 'msg' in the docker
-# error; the {"log","args","err"} shape is NOT read. JSON is built by jq so a
-# reason with quotes or backslashes stays parsable. Without a log channel the
-# client sees only 'runc did not terminate successfully'.
+# die() writes the runtime log, because that file — in runc's own logrus
+# format, and only that format — is what carries the refusal reason to the
+# client. Without it the agent sees 'runc did not terminate successfully'.
+# jq builds the JSON so a reason with quotes stays parsable.
 die() {
     release_pins    # first: later writes may SIGPIPE; pins must never outlive us
     echo "pia-dind-guard: REFUSED: $1" | tee -a "$LOGF" >&2
@@ -96,12 +67,9 @@ case "$sub" in
     *) exec "$REAL" "$@" ;;
 esac
 
-# Capabilities: an ALLOW-list. A deny-list is unsafe — BPF, PERFMON,
-# CHECKPOINT_RESTORE, LINUX_IMMUTABLE (what the entrypoint's 'chattr +i'
-# tamper-proofing assumes unreachable), NET_ADMIN, ... would all slip past.
-# Anything outside Docker's own default set is refused, so future capability
-# names are refused by construction. Shared by the create path and the
-# exec '-f' process config.
+# An ALLOW-list, not a deny-list: a deny-list misses BPF/PERFMON (the
+# kernel-memory read primitive) and every name invented next year. Shared by
+# the create path and the exec '-f' process config.
 caps_check() {
     for c in $1; do
         [ -n "$c" ] || continue
@@ -113,11 +81,9 @@ caps_check() {
 }
 
 if [ "$sub" = "exec" ]; then
-    # Exec CAN exceed create-time bounds: the exec API has a Privileged field
-    # ('docker exec --privileged' → runc injects EVERY capability at exec
-    # time) and 'runc exec -f FILE' replaces the process config wholesale,
-    # caps included. Both channels are policed; a normal exec carries the
-    # container's create-time (already allow-listed) caps and passes.
+    # Exec CAN exceed create-time bounds — the exec API has a Privileged field
+    # and 'runc exec -f' replaces the process config wholesale — so both
+    # channels are policed here rather than passed through.
     eprev="" execproc=""
     for a in "$@"; do
         [ "$a" = "--privileged" ] && die "exec --privileged (exec must inherit create-time bounds)"
@@ -135,9 +101,8 @@ if [ "$sub" = "exec" ]; then
     fi
 fi
 
-# Container id (create only): the positional argument after 'create', with
-# the known value-taking create flags skipped. It tells docker's OWN
-# per-container plumbing binds apart from an agent grafting someone else's.
+# Container id (create only): the positional after 'create'. It separates
+# docker's own plumbing binds from an agent grafting someone else's.
 cid=""
 if [ "$sub" = "create" ]; then
     seen_create="" skip_val=""
@@ -159,23 +124,17 @@ cfg="$bundle/config.json"
 [ -f "$cfg" ] || die "$sub bundle without config.json"
 "$JQ" -e . "$cfg" > /dev/null 2>&1 || die "config.json unreadable by jq"
 
-# Privilege and capabilities. '.linux.privileged' is the direct answer to
-# --privileged; --cap-add lands in the capability sets, which the cap
-# allow-list checks against Docker's default set (a privileged container
-# also lists every CAP_* in bounding/permitted, so it is caught twice — the
-# explicit check keeps the refusal message honest).
+# A privileged spec also lists every capability, so the allow-list would catch
+# it anyway; the explicit check exists to keep the refusal message honest.
 if [ "$("$JQ" -r 'if .linux.privileged == true then "yes" else "no" end' "$cfg")" = "yes" ]; then
     die "--privileged requested"
 fi
 caps_check "$("$JQ" -r '.process.capabilities | (.bounding,.effective,.inheritable,.permitted,.ambient) | .[]?' "$cfg" | sed 's/^CAP_//')" "create"
 
-# Seccomp: the kernel-read primitive needs BOTH odd caps AND an unconfined
-# filter — Docker's default profile blocks bpf()/perf_event_open().
-# '--security-opt seccomp=unconfined' makes moby OMIT the seccomp section
-# entirely; a custom profile lands inline. Only deny-by-default profiles
-# (SCMP_ACT_ERRNO/KILL*) are accepted — a default-ALLOW profile with a
-# deny-list is one forgotten syscall from the same primitive, and an
-# arbitrary inline profile cannot be audited here.
+# The kernel-read primitive needs odd caps AND an unconfined filter, and
+# '--security-opt seccomp=unconfined' makes moby OMIT the section entirely.
+# Only deny-by-default passes: a default-ALLOW profile is one forgotten syscall
+# from the same hole, and an inline profile cannot be audited here.
 if [ "$sub" = "create" ]; then
     secc=$("$JQ" -r 'if .linux.seccomp == null then "absent"
         elif ((.linux.seccomp.profile // "") == "unconfined") then "unconfined"
@@ -192,12 +151,9 @@ if [ "$sub" = "create" ]; then
     [ "$("$JQ" -r '.linux.apparmorProfile // ""' "$cfg")" = "unconfined" ] && die "apparmor profile 'unconfined'"
 fi
 
-# Device rules via jq. Block devices are NEVER legitimate — a default spec
-# has zero
-# '"type":"b"' rules; only --device or a privileged wildcard produce them.
-# Allowed CHAR rules are exactly Docker's default set, matched by
-# major:minor; anything else (--device /dev/mem = 1:1, an 'allow'-typed
-# wildcard = -1:-1, or a rule missing major/minor → 'null:null') refuses.
+# Block devices are never legitimate — a default spec carries no "type":"b"
+# rule. Char rules must match Docker's default set by major:minor, which also
+# refuses a wildcard (-1:-1) and a rule missing either field.
 blk=$("$JQ" -r '.linux.resources.devices[]? | select(.type=="b") | .path // "wildcard"' "$cfg")
 [ -n "$blk" ] && die "block device (--device or privileged wildcard): $blk"
 for mm in $("$JQ" -r '.linux.resources.devices[]? | select(.allow==true) | "\(.major):\(.minor)"' "$cfg"); do
@@ -208,15 +164,10 @@ for mm in $("$JQ" -r '.linux.resources.devices[]? | select(.allow==true) | "\(.m
 done
 
 if [ "$sub" = "create" ]; then
-    # Namespace joins. Two distinct shapes, both refused:
-    #  * ANY namespace carrying a 'path' — fresh namespaces are CREATED
-    #    (no path); a path means joining an existing one (=host on older
-    #    daemons, or container:X). Every path is refused, not just known
-    #    /proc/N/ns and netns prefixes.
-    #  * a MISSING entry — docker's =host modes simply omit the namespace
-    #    instead of creating one (--pid=host writes no path to catch).
-    # cgroup/time are deliberately not required: docker's default cgroupns
-    # is host on cgroup-v1 hosts, and requiring it would break them.
+    # Namespace joins refuse in two shapes: ANY entry carrying a 'path' (a
+    # fresh namespace is created, never opened) and any MISSING entry, because
+    # docker's =host modes omit the namespace instead of creating one.
+    # cgroup/time are deliberately not required — see docs/docker.md.
     nspath=$("$JQ" -r '.linux.namespaces[]? | select(.path != null) | .path' "$cfg" | head -1)
     [ -n "$nspath" ] && die "external namespace join via $nspath (--pid/--net/--ipc/--uts=host or container:)"
     nstypes=$("$JQ" -r '.linux.namespaces[]? | .type' "$cfg")
@@ -230,17 +181,12 @@ $t
     done
 fi
 
-# Local-driver volume options: a volume created with
-# 'docker volume create -o device=… -o type=…' is mounted by the DAEMON
-# itself (any device or filesystem, e.g. type=none,o=rbind,device=/ or a raw
-# VM disk partition); the container spec only shows a plausible
-# /var/lib/docker/volumes/<name>/_data source, so bind policing cannot see
-# it. The local driver records its options in opts.json next to _data — a
-# plain (anonymous or option-less) volume has none. Such a mount also cannot
-# be rolled back safely: rbind copies /proc etc. as peer-group members, and
-# docker's teardown unmount propagates onto the daemon's own /proc, killing
-# the daemon as a zombie. Kill dockerd BEFORE refusing: no rollback unmount
-# ever runs, the daemon container exits cleanly and 'pia' recreates it.
+# A local-driver volume carrying opts.json is mounted by the DAEMON itself
+# (arbitrary device or filesystem) and the spec only ever shows a plausible
+# _data source — no bind policing can see it. Refusing is not enough: docker's
+# rollback unmount of an rbind propagates onto the daemon's own /proc and
+# leaves a zombie daemon. So kill dockerd BEFORE refusing; 'pia' recreates it.
+# Full mechanics: docs/docker.md.
 for v in $("$JQ" -r '.mounts[]?.source // empty
     | select(startswith("/var/lib/docker/volumes/"))
     | ltrimstr("/var/lib/docker/volumes/") | split("/")[0]' "$cfg" | sort -u); do
@@ -251,17 +197,12 @@ for v in $("$JQ" -r '.mounts[]?.source // empty
     fi
 done
 
-# Per-container plumbing files (/etc/hosts, /etc/hostname, /etc/resolv.conf)
-# are bind-mounted rw into every container by docker — a nested container
-# writing its OWN plumbing file writes a daemon file, which is docker's own
-# semantics and stays. What must be impossible is an AGENT-requested graft:
-# another container's plumbing file (persistent DNS-pinning of a sibling's
-# workload) or a plumbing file at a non-canonical destination. Only docker's
-# own shape passes: source under THIS container's id, destination exactly
-# /etc/<name>. The bare daemon /etc/{hosts,hostname,resolv.conf} are not
-# allowed sources at all (a rw bind of the daemon's own /etc/hosts into a
-# nested container is a persistent write). Docker-generated paths contain no
-# whitespace, so the word-split loop below is safe.
+# Docker bind-mounts per-container plumbing files rw into every container, so
+# writing one's OWN plumbing file is docker's own semantics and stays. An
+# agent-requested graft must be impossible: only docker's own shape passes —
+# source under THIS container's id, destination exactly /etc/<name>. The bare
+# daemon /etc/{hosts,hostname,resolv.conf} are never allowed sources. The
+# word-split loop below is safe because docker's paths carry no whitespace.
 if [ "$sub" = "create" ]; then
     for pd in $("$JQ" -r '.mounts[]? | select(.source // "" | test("^/var/lib/docker/containers/[^/]+/(hosts|hostname|resolv\\.conf)$")) | .source + "=" + (.destination // "")' "$cfg"); do
         psrc=${pd%%=*}; pdst=${pd#*=}
@@ -276,13 +217,10 @@ fi
 old_ifs=$IFS
 IFS='
 '
-# A bind source is checked TWICE: as written in the spec AND as the kernel
-# will resolve it — a symlinked source ('ln -s / /workspace/link;
-# -v /workspace/link') slips past literal-string policing because the kernel
-# resolves symlink components at mount time: the guard sees the innocent
-# literal, the mount gets the daemon's whole rootfs, rw. The guard runs in
-# the daemon's mount namespace, so readlink -f here resolves exactly what the
-# mount will use.
+# Checked twice — as written in the spec, and as the kernel resolves it: a
+# symlinked source slips past literal policing because symlinks resolve at
+# mount time, delivering the daemon's rootfs rw. The guard runs in the daemon's
+# mount namespace, so readlink -f here matches what the mount will use.
 check_src() {
     case "$1" in
         /var/lib/docker/containerd*|/var/lib/docker/overlayfs*|/var/lib/docker/runtimes*)
@@ -300,19 +238,13 @@ check_src() {
     fi
     die "bind source outside the allowed set: $1"
 }
-# Literal+readlink checks are TWO resolutions with a race window — a
-# flipping symlink (atomic ln+mv) can make the guard sample 'safe' while the
-# kernel mounts '/'. Closing it requires using the kernel's OWN resolution:
-# for every source under an allowed (and therefore agent-writable) prefix,
-# the guard first bind-mounts the source onto its own mountpoint, verifies
-# from /proc/self/mountinfo WHICH (dev, root) the kernel actually resolved,
-# and only then rewrites the spec to that mountpoint. A mountpoint cannot be
-# swapped — rename onto it fails with EBUSY — so runc's later bind resolves
-# exactly what was verified. Daemon-plumbing sources (volumes, buildkit,
-# per-container files) are not pinned: their parent chains are root-owned and
-# unreachable from nested containers. Pins live at the filesystem root
-# ('/.pia-dind-guard') because a nested '-v /run:/host' recursive-binds /run —
-# pins must never be reachable that way.
+# Literal + readlink are two resolutions with a race window: a flipping
+# symlink (atomic ln+mv) can be sampled safe and mounted as '/'. Only the
+# kernel's own resolution closes it — pin the source, read what the kernel
+# resolved from mountinfo, rewrite the spec to the pin (a mountpoint cannot be
+# renamed out from under: EBUSY). Plumbing sources are not pinned: their parent
+# chains are root-owned. Pins live outside /run and /var/lib so a nested
+# recursive bind can never reach them; see docs/docker.md.
 for sp in /.pia-dind-guard/pins/*; do
     [ -e "$sp" ] || continue
     umount -l "$sp" 2>/dev/null || umount "$sp" 2>/dev/null

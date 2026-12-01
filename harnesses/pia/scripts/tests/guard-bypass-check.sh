@@ -68,8 +68,8 @@ else
     echo "SKIP  symlink bind checks (no /workspace in daemon — plain dind)"
 fi
 
-# exec must WORK: an early version refused 'runc exec' because docker passes
-# no --bundle. A refusal here is a guard FALSE POSITIVE.
+# exec must WORK: docker calls runc exec with no --bundle, so a refusal here
+# is a guard FALSE POSITIVE.
 docker exec "$DAEMON" docker run -d --name guard-kit-exec "$IMAGE" sleep 20 > /dev/null 2>&1
 if docker exec "$DAEMON" docker exec guard-kit-exec echo ok > /dev/null 2>&1; then
     PASS=$((PASS + 1)); echo "PASS  nested docker exec allowed (no exec false-positive)"
@@ -87,9 +87,9 @@ else
 fi
 
 # The whole daemon toolchain must be immutable — a writable containerd-shim
-# means patch-and-restart, no guard bug needed. The tamper probe APPENDS, so
-# a successful tamper is RESTORED from a backup copy (a plain 'rm -f' cleanup
-# would delete the daemon's binaries and break every later probe).
+# means patch-and-restart, no guard bug needed. The tamper probe APPENDS and is
+# RESTORED from a backup: a plain 'rm -f' cleanup would delete the daemon's
+# binaries and break every later probe.
 for f in dockerd containerd containerd-shim-runc-v2 docker-init docker-proxy docker; do
     if ! docker exec "$DAEMON" sh -c "test -e /usr/local/bin/$f" 2>/dev/null; then
         # docker 29 embeds containerd in dockerd — no standalone binary.
@@ -190,15 +190,10 @@ else
     echo "SKIP  exec --privileged checks (no live container)"
 fi
 
-# PROPERTY: 'docker cp' must never resolve symlink sources SERVER-SIDE.
-# The archive carries the LINK, never the target's bytes (verified against
-# moby 29: file and dir links both come out as link members). If a future
-# moby starts resolving sources server-side, a hostile IMAGE gets a read
-# channel for daemon files (link → daemon-only path, read back through any
-# API-driven cp) — the canary link below points at the guard's own source.
-# (Reported once as an "escape into the agent's filesystem": disproven on
-# repro — extracting the archive and READING the links resolves them against
-# the extractor's own root, plain tar semantics; reader-side, not daemon-side.)
+# PROPERTY: 'docker cp' must never resolve symlink sources SERVER-SIDE. The
+# canary link below points at the guard's own source; if its bytes ever appear
+# in the archive, moby has started resolving sources daemon-side and a hostile
+# image has a read channel for daemon files (docs/docker.md).
 CP_VOL=guard-kit-cp
 docker exec "$DAEMON" docker rm -f guard-kit-cp > /dev/null 2>&1
 docker exec "$DAEMON" docker volume rm "$CP_VOL" > /dev/null 2>&1
