@@ -82,6 +82,13 @@ reads `/INBOX`, and a provider-namespaced folder sits under a bracketed namespac
 the last `/` — it strips the folder's own name from its own path, which also survives providers
 whose paths carry no `/` at all.)
 
+Two folder-record facts the bridge defends against instead of relying on:
+
+| Fact | Mark | Consequence in the bridge |
+|------|------|---------------------------|
+| `getSubFolders` may return a flat list without `subFolders`, or ignore `recursive` | 📋 (upstream shape, not verified here) | The subtree for the non-empty delete guard is derived from `path` prefixes, never from a tree walk — a shrunken subtree would let nested mail be deleted |
+| A folder record can arrive without `path` | 📋 (defensive; not observed on the baseline) | Rename and delete refuse the call rather than compute a prefix from an empty path, which would match every folder in the account |
+
 ## 4. `identities` — `identities.list`
 
 `identities.list(accountId?)` ✅ → `{ id: string, accountId: string, email, name }`. The `id` is what
@@ -164,6 +171,15 @@ Manifest declares: `accountsRead`, `accountsFolders`, `messagesRead`, `messagesU
 Failure mode worth remembering: an ungranted function is **silently stripped** from `browser.*`
 rather than throwing on grant, so the symptom is `browser.folders.create is not a function`. Rebuild
 *and* reinstall — reloading an old build does not pick up a newly declared permission.
+
+Two more that shape the bridge's send path:
+
+- **Older builds' manifest validator rejects the literal `messages.send` permission string** — 📋.
+  The compose-window fallback therefore stays: the permission cannot be declared on every build the
+  add-on runs on.
+- **`compose.beginNew` `body` is a plain string** — 🔎: the docs describe a
+  `{ format, plainText, html }` object, the runtime schema accepts only a string, so the bridge sends
+  `String(...)` (the send itself is ✅ on the row above).
 
 ## 10. Re-verifying this document
 

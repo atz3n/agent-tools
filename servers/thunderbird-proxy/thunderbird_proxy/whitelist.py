@@ -93,7 +93,7 @@ COMMANDS: frozenset[str] = frozenset(e.command for e in ENDPOINTS if e.command)
 # Add-on face: exact (method, path) pairs, handled before the agent table.
 # /addon/status is the add-on's own health probe (options page "Test
 # connection") — the agent-face /status needs the agent token, which the
-# add-on no longer holds.
+# add-on does not hold.
 ADDON_ENDPOINTS: frozenset[tuple[str, str]] = frozenset(
     {("POST", "/addon/hello"), ("GET", "/addon/poll"), ("POST", "/addon/result"), ("GET", "/addon/status")}
 )
@@ -309,9 +309,8 @@ def _message_ids(payload: dict[str, Any]) -> tuple[list[str] | None, str]:
     """Validate the shared batch 'ids' field: strings or numbers, 1..cap.
 
     The listing hands ids out as numbers, agents copy them either way; the
-    add-on converts them with Number(). Only Thunderbird's native batch
-    APIs (browser.messages.move, browser.messages.delete) back the batch
-    endpoints — a batched flags update would just hide N sequential IMAP
+    add-on converts them. Batched endpoints exist only where the upstream API
+    batches natively — a batched flags update would hide N sequential IMAP
     commands behind one request and hit the same server-side rate limits.
     """
     ids = payload.get("ids")

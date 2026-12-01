@@ -1,14 +1,16 @@
 // Command handlers executed on behalf of the thunderbird-proxy.
 // The proxy only ever dispatches names from its closed command set; anything
 // else is refused here too, so the wire can never drive arbitrary code.
+// Upstream call shapes, the evidence behind every assumption below, and how to
+// re-verify it: specs/thunderbird/thunderbird-api.md.
+// Account and identity ids are strings upstream and nothing coerces them — pass
+// them through exactly as received; only message ids convert.
 /* global browser */
 
 const ProxyCommands = {
   handlers: {
     async "accounts.list"() {
-      // Folder discovery goes through GET /folders?account=<id>.
-      // accounts.list(true) no longer returns sub-folders on the tested
-      // baseline (TB 161), so the proxy does not expose that parameter.
+      // accounts.list(true) does not populate sub-folders; folder discovery is folders.query.
       const accounts = await browser.accounts.list();
       return { accounts: accounts.map(slimAccount) };
     },
@@ -36,10 +38,8 @@ const ProxyCommands = {
       const all = await browser.folders.query({});
       const target = all.find((f) => f.id === params.folder_id);
       if (!target || !target.path) throw new Error(`folder not found: ${params.folder_id}`);
-      // The parent is the target's own path minus its own name. Slicing at the
-      // last '/' instead would drop a character of the name wherever a path
-      // carries no delimiter — top-level folders on Local Folders read "News",
-      // IMAP ones "/News" — and the probe would then match nothing at all.
+      // Slicing at the last '/' would lose the whole name of a folder whose
+      // path carries no delimiter.
       const ownName = String(target.name ?? "");
       if (!ownName || !target.path.endsWith(ownName)) {
         throw new Error(`cannot tell where '${params.folder_id}' lives — refusing to rename`);
@@ -50,31 +50,26 @@ const ProxyCommands = {
         (f) => f.id !== target.id && accountIdOf(f) === accountIdOf(target) && String(f.path ?? "").toLowerCase() === wanted
       );
       if (clash) throw new Error(`cannot rename to "${params.name}" — a folder already exists there`);
-      // On recent Thunderbird folders.update only edits isFavorite —
-      // renaming is its own API (folders.rename, TB 68+).
+      // folders.update only edits isFavorite — renaming is its own API.
       const folder = await browser.folders.rename(params.folder_id, params.name);
       return { folder: slimFolder(folder) };
     },
 
     async "folders.markRead"(params) {
-      // Whole-folder mark-as-read — the one native set-level flag Thunderbird
-      // exposes to add-ons; a selection of ids has none, so those go through
-      // messages.mark.
+      // The only native set-level flag; a selection of ids has none, so that
+      // goes through messages.mark.
       const folderId = await resolveFolderId(params);
       await browser.folders.markAsRead(folderId);
       return { markedRead: true, folderId };
     },
 
     async "folders.delete"(params) {
-      // A folder that still holds mail is never deleted — and neither is one
-      // whose sub-folders do (deleting a folder deletes its whole subtree).
-      // The subtree is derived from paths, not from a tree walk: getSubFolders
-      // may return a flat list without subFolders, or ignore `recursive`, and
-      // a shrunken subtree would silently let nested mail be deleted.
+      // Deleting a folder deletes its whole subtree, so the subtree is derived
+      // from paths, never from a tree walk: a shrunken subtree would let nested
+      // mail be deleted.
       const all = await browser.folders.query({});
       const target = all.find((f) => f.id === params.folder_id);
-      // A path-less target (real on some builds) would compute a "/" prefix
-      // and match every folder in the account — same guard as folders.update.
+      // A path-less target would compute a "/" prefix and match every folder.
       if (!target || !target.path) throw new Error(`folder not found: ${params.folder_id}`);
       const targetAccount = accountIdOf(target);
       const prefix = `${target.path.toLowerCase()}/`;
@@ -88,8 +83,6 @@ const ProxyCommands = {
       try {
         await browser.folders.delete(params.folder_id);
       } catch (error) {
-        // Current Thunderbird builds fail to delete IMAP folders (bug 2013929);
-        // name the likely cause instead of leaving "unknown reasons" behind.
         if (/unknown reasons/.test(error.message)) {
           throw new Error(`folder not deleted: Thunderbird could not delete it on the server (IMAP folder deletion is broken in current Thunderbird builds, bug 2013929)`);
         }
@@ -102,8 +95,7 @@ const ProxyCommands = {
       const folderId = await resolveFolderId(params);
       const limit = clampCount(params.limit, 25, 200);
       const offset = clampCount(params.offset, 0, 100000);
-      // options accepts only sortType/sortOrder — no maxCount; pages
-      // come via continueList until the MessageList id turns null.
+      // No maxCount option: page with continueList until the list id turns null.
       let page = await browser.messages.list(folderId, { sortType: "date", sortOrder: "descending" });
       let messages = page.messages;
       while (messages.length < offset + limit && page.id != null) {
@@ -125,8 +117,8 @@ const ProxyCommands = {
       } else if (params.account) {
         queryInfo.accountId = params.account;
       }
-      // The read-state query property has flip-flopped across TB versions
-      // (unread -> read) — try whichever the running schema accepts.
+      // The read-state filter property is named differently across builds;
+      // try whichever the running schema accepts.
       const flagVariants =
         params.unread === undefined
           ? [{}]
@@ -169,13 +161,9 @@ const ProxyCommands = {
         const result = await browser.messages.sendMessage(buildOutgoing(params), { mode: "sendNow" });
         return { sent: true, message: slimMessage(firstMessage(result)) };
       }
-      // messages.sendMessage is gated by the "messages.send" permission
-      // (upstream schemas/messages.json) and is silently stripped without it.
-      // Older builds' manifest validators refused that permission string, so
-      // when the function is missing send through a compose window instead —
-      // compose.beginNew/compose.sendMessage are gated by the always-declared
-      // compose + compose.send (the window flashes open and closes itself
-      // once the message is away).
+      // messages.sendMessage is silently stripped when its permission is
+      // missing — and on some builds even when declared — so a missing function
+      // is not an error: fall back to the always-allowed compose window.
       const tab = await browser.compose.beginNew(undefined, buildComposeDetails(params));
       await browser.compose.sendMessage(tab.id, { mode: "sendNow" });
       return { sent: true, message: {} };
@@ -197,10 +185,9 @@ const ProxyCommands = {
         if (params.moveTo) await browser.messages.move([id], params.moveTo);
         return { updated: true };
       }
-      // Junk mirrors the UI's junk button: mark the message, then move it
-      // to the account's junk folder — on providers that classify by folder, the move
-      // is what trains the spam filter. Mark-only when no junk folder can
-      // be resolved; the response says which happened.
+      // Junk marks and then files the message away: Thunderbird only sets the
+      // junk score, so the move is what trains folder-classifying providers.
+      // Mark-only when no junk folder resolves; the response says which happened.
       await browser.messages.update(id, { ...properties, junk: Boolean(params.junk) });
       let movedToJunk = false;
       if (params.junk) {
@@ -225,13 +212,7 @@ const ProxyCommands = {
     },
 
     async "messages.mark"(params) {
-      // Bulk read/starred. The WebExtension API has no set-level update for a
-      // selection of messages, so the bundled mailBulk experiment API does it
-      // with the folder methods Thunderbird's own UI uses: one set-level call
-      // per folder holding the messages, never one call per message. Message
-      // ids resolve through the
-      // extension's own message manager — the same lookup
-      // browser.messages.update does — so no folder is needed.
+      // No set-level update for a selection upstream — hence mailBulk.
       const details = { messageIds: params.ids.map(messageKey) };
       if (params.read !== undefined) details.read = params.read;
       if (params.flagged !== undefined) details.flagged = params.flagged;
@@ -263,8 +244,7 @@ const ProxyCommands = {
 
     async "message.delete"(params) {
       const id = messageKey(params.message_id);
-      // Deletion means "move to Trash", never "purge" — deletePermanently
-      // is explicitly false.
+      // Deletion means "move to Trash", never purge.
       await assertTrashSafe(await browser.messages.get(id));
       await browser.messages.delete([id], { deletePermanently: false });
       return { deleted: true };
@@ -288,23 +268,14 @@ function slimAccount(account) {
   };
 }
 
-// MailFolder.accountId identifies the owning folder account (and thus its
-// email identities).
 function accountIdOf(folder) {
   return folder.accountId;
 }
-
-// Account and identity ids are strings on current Thunderbird ("account4",
-// "id3" — what /accounts and /identities hand out), and its argument
-// validation is strict: a Number() here is answered "Expected string instead
-// of 4". Pass them through exactly as the caller wrote them.
-// Shapes and evidence: spec/thunderbird-api.md §1.
 
 function trashDeterminable(folder) {
   return Boolean(folder) && Array.isArray(folder.specialUse);
 }
 
-// Folder purposes come from the specialUse array.
 function hasSpecialUse(folder, use) {
   return (folder.specialUse || []).includes(use);
 }
@@ -313,16 +284,14 @@ function inTrash(folder) {
   return hasSpecialUse(folder, "trash");
 }
 
-// Refuses a delete that would purge mail: a message already sitting in a
-// trash folder would be deleted for good by another delete. The guard fails
-// closed: when the folder record cannot say (no specialUse array), the
-// folder is resolved via folders.query, and if trash membership still cannot
-// be established the delete is refused.
+// Refuses a delete that would purge mail: a message already in a trash folder
+// is deleted for good by another delete. Fails closed — when trash membership
+// cannot be established, even after resolving the folder, the delete is refused.
 async function assertTrashSafe(header) {
   let folder = header.folder || null;
   if (!trashDeterminable(folder) && header.folderId) {
-    // 'folderId' is the documented filter key; no live path on TB 161 reaches
-    // this call, so the key is unconfirmed — spec/thunderbird-api.md §11.
+    // Unreached on the tested baseline, kept on purpose: a header without a
+    // folder record must still resolve trash membership or refuse.
     const resolved = await browser.folders.query({ folderId: header.folderId });
     if (resolved.length) folder = resolved[0];
   }
@@ -384,8 +353,7 @@ function buildOutgoing(params) {
 
 function buildComposeDetails(params) {
   const details = copyRecipients({ subject: params.subject, identityId: params.identityId }, params);
-  // Docs describe body as { format, plainText, html } — the runtime schema
-  // demands a plain string, so give it exactly that.
+  // The runtime schema takes a plain string here, not the documented object.
   details.body = String(params.plainTextBody ?? params.body ?? "");
   return details;
 }
@@ -395,9 +363,8 @@ function firstMessage(result) {
   return result && result.messages ? result.messages[0] : result;
 }
 
-// The proxy legalizes empty cc/bcc arrays (only `to` must be non-empty), but
-// how Thunderbird treats details.cc = [] is unspecified — treat empty as
-// absent so the request matches one where the field was never sent.
+// The proxy legalizes empty cc/bcc arrays (only `to` must be non-empty); how
+// Thunderbird treats details.cc = [] is unspecified, so empty stays absent.
 function copyRecipients(details, params) {
   for (const key of ["to", "cc", "bcc"]) {
     if (params[key] && params[key].length) details[key] = params[key];
@@ -411,8 +378,6 @@ function clampCount(raw, fallback, max) {
   return Math.min(value, max);
 }
 
-// Resolve folderId directly, or an `account` + `folder` (name or path) pair,
-// or just `folder` (a raw folder id).
 async function resolveFolderId(params) {
   if (params.folderId) return params.folderId;
   if (!params.folder) {

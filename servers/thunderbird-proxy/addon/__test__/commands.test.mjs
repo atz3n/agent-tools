@@ -353,9 +353,9 @@ test("folders.delete removes an empty folder (non-empty folders elsewhere do not
 
 test("folders.delete refuses a path-less target instead of over-blocking on same-account folders", async () => {
   let deleted = false;
-  // The target's query entry carries no path (item 2.1): without the guard
-  // the derived prefix would be "/" and every same-account folder would look
-  // like part of the subtree, so a sibling's mail would block this delete.
+  // The target's query entry carries no path: without the guard the derived
+  // prefix would be "/" and every same-account folder would look like part of
+  // the subtree, so a sibling's mail would block this delete.
   const folders = folderStub([
     { id: "acc1/News", accountId: "acc1", name: "News" },
     { id: "acc1/INBOX", accountId: "acc1", path: "/INBOX", hasMessages: true },

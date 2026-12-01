@@ -1,25 +1,20 @@
 /* global ExtensionAPI, Ci */
 // Experiment API parent script — runs in the chrome-privileged addon_parent
 // sandbox, unlike the sandboxed background script. This is the bridge's only
-// privileged code: it exposes exactly one operation (bulk read/flag) built
-// from two fixed folder methods (markMessagesRead/markMessagesFlagged) that
-// Thunderbird's own UI uses: ids are grouped per folder and each folder gets
-// one set-level call instead of one WebExtension round-trip per message.
-// Nothing else in the bridge steps outside the permission-gated WebExtension
-// APIs.
+// privileged code and it stays that way: one operation, built from two fixed
+// folder methods, no argument reaching a general XPCOM surface. Surface and
+// evidence: specs/thunderbird/thunderbird-api.md.
 
 var mailBulk = class extends ExtensionAPI {
   getAPI(context) {
     return {
       mailBulk: {
-        // Resolves ids and flags in one pass, returning { updated, missing }
-        // instead of throwing: any error thrown here is sanitized before it
-        // reaches the sandboxed caller, so the caller turns a non-empty
-        // `missing` into a readable error the agent actually sees.
+        // Returns { updated, missing } rather than throwing: an error thrown
+        // here is sanitized before it reaches the sandboxed caller, so a stale
+        // id would come back unreadable.
         async markMessages(details) {
-          // The extension's own message manager resolves the WebExtension
-          // message ids (session-scoped, tracked in memory) to live headers —
-          // the exact same lookup browser.messages.update does.
+          // The extension's own message manager maps the session-scoped
+          // WebExtension ids to live headers, folder included.
           const { messageManager } = context.extension;
           const byFolder = new Map();
           const missing = [];
@@ -29,8 +24,6 @@ var mailBulk = class extends ExtensionAPI {
               missing.push(id);
               continue;
             }
-            // Group by folder identity so each folder gets one set-level
-            // call; headers carry their folder, so no id reconstruction.
             const key = hdr.folder.URL;
             if (!byFolder.has(key)) byFolder.set(key, { folder: hdr.folder, headers: [] });
             byFolder.get(key).headers.push(hdr);

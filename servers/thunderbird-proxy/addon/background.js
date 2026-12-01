@@ -9,13 +9,10 @@ const DEFAULTS = { proxyUrl: "http://127.0.0.1:8090", token: "", responseSecret:
 
 // A Thunderbird API call can hang forever (e.g. a rename onto a conflicting
 // name parks on a prompt) — report the command as failed instead of letting
-// one wedged call silence the whole bridge. The budget is configurable on
-// the options page and capped at 60 s, below the proxy's COMMAND_TIMEOUT
-// default (75 s), so the add-on always reports first and a late result never
-// lands on a cleared bridge. IMAP moves measure ~20-60 s on rate-limited
-// providers, which the
-// default of 60 s clears; a longer deadline would only move the timeout to
-// the proxy, so raising the ceiling means raising COMMAND_TIMEOUT with it.
+// one wedged call silence the whole bridge. The ceiling must stay below the
+// proxy's per-command timeout: the add-on has to report the failure before
+// the proxy drops the agent's request, or the result lands on a cleared
+// bridge. Raising the ceiling means raising the proxy timeout with it.
 const TIMEOUT_LIMITS = { min: 5, max: 60, fallback: 60 };
 
 function commandDeadlineMs() {
@@ -120,8 +117,6 @@ async function pollLoop() {
       backoffMs = 1000;
       setBadge(true);
       for (;;) {
-        // A settings change (new URL/token/secret) re-registers via hello
-        // instead of quietly polling a proxy that never saw a hello.
         if (restartRequested) break;
         const { res, json } = await api("/addon/poll");
         if (res.status === 204) continue;
@@ -138,9 +133,9 @@ async function pollLoop() {
 }
 
 browser.storage.onChanged.addListener(() => {
-  // A settings change restarts the loop at the next poll boundary (or right
-  // away, while backing off) so a new URL/token/secret re-registers via
-  // hello — a URL change alone never errors, so nothing else would notice.
+  // A saved URL/token/secret re-registers through hello at the next poll
+  // boundary instead of quietly polling a proxy that never saw a hello — a URL
+  // change alone never errors, so nothing else would notice it.
   restartRequested = true;
   backoffMs = 1000;
 });

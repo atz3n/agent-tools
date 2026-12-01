@@ -1,8 +1,7 @@
-// Proxy response authentication helpers, shared by the background loop and
-// the options page. The proxy signs every add-on-face response with
-// HMAC-SHA256(secret, "<request nonce>\n<body>") in the X-Proxy-Proof
-// header; verifying it before executing any command means an impostor
-// listening on the proxy's port cannot forge work for us.
+// Shared by the background loop and the options page. Verifying the proxy's
+// signature before executing any command means an impostor listening on the
+// proxy's port cannot forge work for us. Scheme:
+// specs/thunderbird/thunderbird-api.md.
 /* global crypto */
 
 function randomNonce() {
