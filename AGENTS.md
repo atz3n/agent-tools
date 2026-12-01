@@ -25,9 +25,17 @@ A repository of lightweight proxy servers, agent skills, and templates for AI ag
     cross-reference?".
   - When you rename or drop an identifier, grep for it and fix the comments and docs that name it.
   - A fact that crosses a boundary has exactly one home: the project's interface doc or catalog. A code
-    comment states the local consequence, never a copy of the contract.
+    comment states the local consequence, never a copy of the contract. Which home is decided by the
+    reader's context, not by tidiness: assume whoever edits a file has only that file — a comment is read
+    automatically, a doc only if someone thinks to open it. So what breaks if unseen stays beside the
+    code; what an agent would merely re-derive expensively (measurements, versions, upstream bug ids,
+    observed response shapes) goes to the interface doc, with a pointer naming the file, never a section.
+    This decides where a fact lives, never whether it is written: the one-sentence test still names the
+    price, and "loses context" is not a price.
   - Structural comments that match a directory's existing style (section banners where every sibling
     has them) stay; do not make one file the odd one out.
+  - A file's comment density is the norm for its next edit — prose-heavy files breed prose. Prune the
+    file you are in, and never copy a comment's style to a file that has none.
 
 ---
 
