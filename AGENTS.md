@@ -8,7 +8,26 @@ A repository of lightweight proxy servers, agent skills, and templates for AI ag
 
 - KISS, DRY, YAGNI — prefer the smallest elegant solution; no speculative abstractions, no unused knobs.
 - Stdlib-only for servers; no external dependencies unless truly necessary.
-- No unnecessary comments. Code should be self-documenting; comment only non-obvious intent.
+- Comments are the exception; **the default is none.** Code must be self-documenting. A comment is
+  justified only when both hold: (1) the information cannot live anywhere it would be enforced — a
+  type, an exhaustive match, a derived list, a test, an error or log message, the commit message;
+  and (2) you can name in one sentence what breaks if it is missing. If you cannot name it, it goes;
+  "helpful", "clearer" and "explains my change" do not count. Re-check the comments you added at the
+  end with the same scepticism you would bring to a stranger's.
+  - Information that qualifies — what the code cannot tell the reader: a local invariant, a security
+    property, a data or protocol contract (units, NULL-vs-absent, throw conditions), or a fact another
+    component owns and this codebase cannot verify (e.g. a value validated on write elsewhere).
+  - Comments must stay true, not merely be true today. Do not name things that move: identifiers owned
+    elsewhere, counts, timings, other components' internals, tracker ids (`(C1)`), `// temporary`,
+    `// remove after X is deployed`. Name the concept, not the identifier. Frozen names are fine on
+    purpose — anything the project guarantees won't change (an applied migration, a name pinned by an
+    external spec). The test is "can this still be true after the next refactor?", not "is this a
+    cross-reference?".
+  - When you rename or drop an identifier, grep for it and fix the comments and docs that name it.
+  - A fact that crosses a boundary has exactly one home: the project's interface doc or catalog. A code
+    comment states the local consequence, never a copy of the contract.
+  - Structural comments that match a directory's existing style (section banners where every sibling
+    has them) stay; do not make one file the odd one out.
 
 ---
 
