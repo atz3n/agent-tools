@@ -45,16 +45,10 @@ This repo provides **agent-facing tools** — small, focused services that expos
 
 ### Components
 
-| Component | Port | Purpose |
-|-----------|------|---------|
-| **github-proxy** | 8086 | Reverse proxy for GitHub REST API, restricted to PR/review/issue endpoints only. Injects a PAT from `secrets/`. |
-| **odoo-proxy** | 8087 | Application server for Odoo task data. Manages an Odoo login session internally and exposes `/task/data`, `/task/messages`, and `/task/message`. |
-| **tasks-server** | 8088 | REST API for managing tasks stored as markdown files with YAML frontmatter. Includes a zero-dependency web UI. |
-| **llm-proxy** | 8089 | Credential-injecting reverse proxy for LLM inference. One host:port, one path prefix per provider (`/openrouter` → openrouter.ai, `/mlx-serve` → local OpenAI-compatible server), per-route endpoint whitelist, optional model allowlist and client token gate, unbuffered SSE passthrough. Format pass-through only — no dialect translation; model selection stays in the agent. |
-| **thunderbird-proxy** | 8090 | Mail for agents. A REST agent face translates requests into commands from a closed set; a bundled Thunderbird MailExtension add-on (`addon/`) long-polls the proxy, executes commands via `browser.accounts/folders/messages`, and reports results. Three mandatory secrets — `THUNDERBIRD_PROXY_TOKEN` (agent face), `THUNDERBIRD_ADDON_TOKEN` (add-on face), `THUNDERBIRD_ADDON_SECRET` (the proxy HMAC-signs every add-on-face response so the add-on can verify it is talking to the real proxy). |
-| **skills/** | — | Agent skill markdown files organized by feature. |
-| **templates/llm-wiki/** | — | Template for LLM-assisted knowledge bases (idea file + format spec + init prompt). |
-| **harnesses/** | — | Isolated agent runtimes — currently `pia`: Pi agent harness with Docker setup and `pia` multi-instance manager.
+The catalog — every service, its port, what it does, and the skills and
+templates on offer — is [README.md](README.md). What an agent needs to reach a
+service is the routing below; what a contributor needs is the directory
+structure further down.
 
 ### Architecture
 
@@ -294,89 +288,48 @@ python3 -m unittest tests.test_server -v
 
 ## tasks-server
 
-A REST API for managing tasks stored as markdown files with YAML frontmatter. Tasks are organized in project folders with auto-incrementing IDs.
-
-### Endpoints
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/tasks` | List all tasks (optional `?project=`, `?status=` filters) |
-| GET | `/tasks/{id}` | Get a single task by ID |
-| POST | `/tasks` | Create a new task |
-| PATCH | `/tasks/{id}` | Update a task (partial update) |
-| DELETE | `/tasks/{id}` | Delete a task |
-| GET | `/projects` | List all projects |
-| POST | `/projects` | Create a new project |
-| GET | `/ui` | Serve the web UI |
-
-All other endpoints return **404 Not Found**. (The UI's static assets are served from `/css/` and `/js/`.) `HEAD` is supported on every GET path and mirrors the GET status without a body.
-
-### Task File Format
-
-Tasks are stored as `.md` files with YAML frontmatter:
-
-```markdown
----
-id: 1
-title: "Fix login bug"
-status: open
-priority: high
-due_date: "2026-08-15"
-tags: ["bug", "auth"]
-created_at: "2026-07-27T10:00:00Z"
-updated_at: "2026-07-27T10:00:00Z"
----
-
-## Description
-
-The login form does not submit when the password field is empty.
-```
-
-### Storage
-
-Tasks are stored under `/data/tasks/` (configurable via `TASKS_DIR` env var). File names follow the `{id:03d}_{title}.md` pattern (e.g. `001_fix-login.md`). A `.counter.json` file persists the next auto-incrementing ID across restarts (counter read/write is lock-guarded). Project names are validated as single safe path segments — anything containing `/`, `..`, or a leading dot is rejected with 400 so no request can write, move, or read task files outside `TASKS_DIR`.
-
-### Web UI
-
-A single-file, zero-dependency frontend is included at `ui/index.html` with separate CSS and JS files. Access it at `http://localhost:8088/ui` after starting the server. Features include search, project/status filters, task editing, create modal (with inline project creation), delete confirmation, and keyboard shortcuts (`Ctrl+K` search, `Ctrl+N` new task, `Esc` close panels).
-
-### Getting Started
+A REST API for tasks stored as markdown files with YAML frontmatter, plus a
+zero-dependency web UI. Endpoint table, task-file format, storage layout and UI
+features: [servers/tasks-server/README.md](servers/tasks-server/README.md).
 
 ```bash
 cd servers/tasks-server
-
-# 1. Build and run
 ./scripts/build-docker.sh
-./scripts/run-docker.sh
-
-# Server is at http://localhost:8088
-# Web UI at http://localhost:8088/ui
-
-# Stop
+./scripts/run-docker.sh      # API on :8088, UI on http://localhost:8088/ui
 ./scripts/stop-docker.sh
 ```
 
-### Agent Skills
-
-The skill file (`skills/tasks-server/tasks-server/SKILL.md`) teaches the agent to call the server via `curl` to `localhost:8088`. Skills include Docker network auto-detection (`.dockerenv` / cgroup checks) to switch between `localhost` and `host.docker.internal`. Install by copying skill directories into `~/.pi/agent/skills/`, preserving the feature subfolder (e.g. `~/.pi/agent/skills/project/project-qa/`). Use the `misc/loop-prompt` skill to define and run an iterative loop prompt for task-driven agent workflows. Use the `misc/incident-report` skill to write evidence-first incident reports (TLDR + ELI5 up top, with a full and a short report tier), optionally filing them as issues via the GitHub proxy.
+- Routes: `GET|POST /tasks`, `GET|PATCH|DELETE /tasks/{id}`, `GET|POST /projects`,
+  `GET /ui` (UI assets under `/css/` and `/js/`). Everything else 404; `HEAD` is
+  supported on every GET path and mirrors its status without a body.
+- Project names are validated as single safe path segments — anything with `/`,
+  `..`, or a leading dot is a 400, so no request can write, move, or read task
+  files outside `TASKS_DIR`.
 
 ---
 
 ## Agent Skills
 
-Skills are markdown files (`SKILL.md`) organized under `skills/<feature>/<name>/`. They teach agents how to call the proxies via `curl` — no MCP JSON-RPC or SSE parsing needed. Skills include Docker network auto-detection (`.dockerenv` / cgroup checks) to switch between `localhost` and `host.docker.internal`.
+Skills are markdown files (`SKILL.md`) organized under `skills/<feature>/<name>/`.
+They teach agents how to call the proxies via `curl` — no MCP JSON-RPC or SSE
+parsing needed. A skill that reaches a proxy must auto-detect whether it runs
+inside a container (`.dockerenv` / cgroup checks) and switch between `localhost`
+and `host.docker.internal`, so the same file works interactively on the host and
+inside a `pia` container. The catalog of what exists is in
+[README.md](README.md), "Agent Skills".
 
-To install: copy skill directories into `~/.pi/agent/skills/`, preserving the feature subfolder (e.g. `~/.pi/agent/skills/project/project-qa/` — the flat layout risks skill-name shadowing).
+To install, from the repository root:
 
-| Feature | Skills |
-|---------|--------|
-| **git** | `commit`, `commit-staged` |
-| **github-proxy** | `github-create-pull-request`, `github-review-pull-request`, `github-manage-issues` |
-| **odoo-proxy** | `odoo-get-task-data`, `odoo-get-task-messages`, `odoo-post-task-message` |
-| **project** | `project-new-project`, `project-write-spec`, `project-architecture`, `project-implement`, `project-refine`, `project-qa`, `project-help`, `project-doctor`, `project-autopilot` (unattended orchestration in fresh `pi -p` sessions on an `autopilot/*` branch) |
-| **tasks-server** | `tasks-server` |
-| **thunderbird-proxy** | `thunderbird-mail` |
-| **misc** | `codebase-review`, `codebase-review-autopilot`, `loop-prompt`, `incident-report` |
+```bash
+mkdir -p ~/.pi/agent/skills/<feature>
+cp -r skills/<feature>/<name> ~/.pi/agent/skills/<feature>/
+```
+
+Keep the feature subfolder — the flat layout risks skill-name shadowing. To run
+skills straight from a checkout instead of copying, symlink the whole feature
+folder: `ln -s "$(git rev-parse --show-toplevel)/skills/<feature>"
+~/.pi/agent/skills/<feature>`. Agents discover installed skills automatically;
+verify with `ls ~/.pi/agent/skills/<feature>/<name>/SKILL.md`.
 
 ---
 
@@ -398,7 +351,7 @@ To use: copy the template into a project and run the initialization prompt from 
 
 - **Package-based structure**: Each proxy is a Python package (`github_proxy/`, `odoo_proxy/`, `tasks_server/`, `llm_proxy/`, `thunderbird_proxy/`) with separate modules: `config.py` (configuration and logging), `whitelist.py` (endpoint patterns — for llm-proxy a per-route table: prefix → upstream + method/path whitelist), and `server.py` (HTTP handler). The odoo-proxy also has `session.py` for Odoo session management. The tasks-server has `storage.py` for markdown file CRUD operations. The thunderbird-proxy also has `bridge.py` (the in-memory command queue bridging agent requests to the add-on).
 - **No external dependencies**: All code uses only Python stdlib (`http.server`, `json`, `re`, `os`, `signal`, `http.client`, `urllib.parse`, etc.).
-- **Endpoint whitelisting**: All services use compiled regex patterns to whitelist allowed paths. Non-matching paths return 404 with a uniform `{"error": "..."}` body in all five services. A whitelisted path reached with a method it does not serve returns 405, with two documented exceptions: odoo-proxy answers **404** when the method is one it implements but the path does not serve (GET on `/task/message`, POST on `/task/data` or `/task/messages`), and thunderbird-proxy answers **501** for `PUT`/`TRACE`, which have no `do_*` handler at all — the token gate never runs for them. github-proxy forwards every method it implements, including HEAD, with no per-path method check. OPTIONS and TRACE are unimplemented everywhere and return 501 from the HTTP layer (no proxy log line) — except thunderbird-proxy, which answers `OPTIONS` preflights from `moz-extension://` origins with 204 + CORS headers (echoing the origin) on every path so the Thunderbird add-on survives CORS being applied to extension fetches; the token still gates every real request.
+- **Endpoint whitelisting**: All services match paths against compiled regexes; a non-matching path returns 404 with a uniform `{"error": "..."}` body, and a whitelisted path reached with a method it does not serve returns 405. Which methods each service implements, and where it deviates from those two defaults (a path/method pair it answers 404 for, a method with no handler at all, CORS preflights), is documented per service in its `README.md`.
 - **Configuration via env vars**: `PROXY_PORT`, `BIND_HOST` (all five), `GITHUB_PERSONAL_ACCESS_TOKEN` (github-proxy), `ODOO_DB`, `ODOO_URL`, `ODOO_USER`, `ODOO_PASSWORD`, `ODOO_SESSION_TIMEOUT` (odoo-proxy), `TASKS_DIR` (tasks-server), `OPENROUTER_API_KEY`, `MLX_SERVE_URL`, `LLM_PROXY_TOKEN`, `ALLOWED_MODELS`, `LLM_UPSTREAM_TIMEOUT` (llm-proxy), `THUNDERBIRD_PROXY_TOKEN` (mandatory, agent face), `THUNDERBIRD_ADDON_TOKEN` (mandatory, add-on face), `THUNDERBIRD_ADDON_SECRET` (mandatory, signs add-on-face responses), `COMMAND_TIMEOUT`, `ALLOWED_SENDERS` (thunderbird-proxy). Credentials are loaded from `secrets/` files by the Docker scripts and passed as env vars.
 - **Graceful shutdown**: All servers register SIGTERM/SIGINT handlers; the handler dispatches `server.shutdown()` to a short-lived background thread (calling it on the signal handler's own thread deadlocks against `serve_forever()`), and all five run `ThreadingHTTPServer` with `daemon_threads` so concurrent clients never head-of-line-block and in-flight requests can't block shutdown.
 - **Logging**: All requests log to `stderr` in format `[proxy] <ISO-8601> <METHOD> <PATH> <STATUS> from <IP>`.
@@ -413,7 +366,7 @@ To use: copy the template into a project and run the initialization prompt from 
 ### Tests
 
 - Tests use `unittest` with `unittest.mock` for patching. The thunderbird-proxy add-on additionally has node unit tests (`addon/__test__/`, `node --test`, vm-loaded `commands.js` with a stubbed `browser`), wired into its `test-project.sh`.
-- Tests cover: endpoint whitelist (allowed + blocked paths), query parameter handling, configuration loading, credential loading (env vars validated at startup), logging format, HTTP method support, session management (odoo-proxy), graceful shutdown, frontmatter parsing, task CRUD, project management (list, create), counter persistence, handler methods (tasks-server), route resolution, prefix stripping, credential injection/stripping, model allowlist, token gate, SSE passthrough, and 502 handling (llm-proxy).
+- Tests cover each service's whitelist, credential loading and injection, and HTTP-face semantics (status codes, methods, streaming, shutdown); the suites' own test names are the list.
 - Tests import the server module directly (tasks-server prepends `sys.path`; the others import through the package directory/cwd) — no actual server is started.
 
 ### Code Quality
@@ -423,7 +376,7 @@ To use: copy the template into a project and run the initialization prompt from 
 
 ### Specs
 
-- Each server keeps its specs under `specs/`, one folder per subject (OpenAPI 3.0.3, no `$ref` to external files; validated with `npx @redocly/cli lint`). The server's own HTTP face is `specs/proxy/openapi.yml` — `specs/server/openapi.yml` for the tasks-server, which is not a proxy. Upstream documents sit beside it in their own subject folder: `specs/github/` (the GitHub v3 REST API document, formerly `docs/gh-api/`), `specs/odoo/` (live HTTP captures of login, `web_read`, messages, post), `specs/openrouter/` + `specs/mlx-serve/`, and `specs/thunderbird/` (this repo's record of the Thunderbird add-on APIs).
+- Each server keeps its specs under `specs/`, one folder per subject (OpenAPI 3.0.3, no `$ref` to external files; validated with `npx @redocly/cli lint`). The server's own HTTP face is `specs/proxy/openapi.yml` — `specs/server/openapi.yml` for the tasks-server, which is not a proxy. Upstream documents sit beside it in their own subject folder: `specs/github/` (the GitHub v3 REST API document), `specs/odoo/` (live HTTP captures of login, `web_read`, messages, post), `specs/openrouter/` + `specs/mlx-serve/`, and `specs/thunderbird/` (this repo's record of the Thunderbird add-on APIs).
 
 ---
 
@@ -438,7 +391,14 @@ cd harnesses/pia
 bash scripts/build-docker.sh
 ```
 
-The Docker image includes the Pi Coding Agent, Playwright CLI with browser support, and agent skills. It also installs `harnesses/pia/extensions/llm-proxy.ts` into `~/.pi/agent/extensions/` — a single pi provider extension that registers all inference wiring: the `openrouter` built-in endpoint override (proxy `/openrouter/v1` route, built-in catalog preserved) and the `mlx-serve` native dynamic provider (`GET /mlx-serve/v1/models` discovery, issue #14) — so the image ships **no models.json**; `LLM_PROXY_URL` and the optional `LLM_PROXY_TOKEN` gate are the only config. Unit tests: `node --test harnesses/pia/extensions/__test__/`. The build context is the repository root, so all `COPY` paths in the Dockerfile are relative to that.
+The image ships the Pi Coding Agent, Playwright CLI with browser support, and
+agent skills, plus `harnesses/pia/extensions/llm-proxy.ts` installed into
+`~/.pi/agent/extensions/` — the single extension that registers all inference
+wiring through the llm-proxy, so the image carries **no `models.json`**;
+`LLM_PROXY_URL` and the optional `LLM_PROXY_TOKEN` are the only config
+(harnesses/pia/README.md, "Inference via llm-proxy"). Unit tests:
+`node --test harnesses/pia/extensions/__test__/`. The build context is the
+repository root, so all `COPY` paths in the Dockerfile are relative to that.
 
 ### `pia` CLI — Multi-Instance Manager
 
@@ -450,7 +410,7 @@ The `pia` CLI lets you run multiple Pi agent containers in parallel, each with i
 | `pia create [NAME] [OPTIONS]` | Create a stopped container without starting it (same options as `pia run`; for later use with `pia ask`) |
 | `pia run -m /path` | Start with `/path` mounted into `/workspace` |
 | `pia run --ssh` | Start with host SSH agent socket mounted |
-| `pia run --docker` | Start with a private throwaway sibling Docker daemon (`NAME-dind`, no host socket/mounts; sysbox/gVisor runtime auto-detected, privileged fallback on plain runc). The daemon runs the built `pia-dind:guard-v<N>` image (FROM digest-pinned `docker:29-dind`) with a nested-container guard (`pia-dind-guard`, baked in and installed as its runc) refusing privileged/capped/container-internal-bind workloads. `--docker-mount` additionally mounts the `-m` workspace into that daemon at the same path, so nested bind mounts and compose configs resolve (one directory only). `--docker-host` mounts the raw host socket instead — host-root-equivalent, loud banner, refused by `pia ask` |
+| `pia run --docker` | Start with a private throwaway sibling Docker daemon (`NAME-dind`, no host socket/mounts; sysbox/gVisor runtime auto-detected, privileged fallback on plain runc). The daemon runs the built `pia-dind` image with a nested-container guard (`pia-dind-guard`, baked in and installed as its runc) refusing privileged/capped/container-internal-bind workloads — policy, versioning and threat model in harnesses/pia/docs/docker.md. `--docker-mount` additionally mounts the `-m` workspace into that daemon at the same path, so nested bind mounts and compose configs resolve (one directory only). `--docker-host` mounts the raw host socket instead — host-root-equivalent, loud banner, refused by `pia ask` |
 | `pia stop [NAME]` | Stop a named container |
 | `pia remove [NAME]` / `pia rm [NAME]` | Stop and remove a named container |
 | `pia list` / `pia ls` | List all agent containers |
@@ -467,50 +427,72 @@ The `pia` CLI lets you run multiple Pi agent containers in parallel, each with i
 | `pia urls [NAME]` | Every destination/URL the container has called since its creation, with counts — the entrypoint keeps a `tshark` request log (`/var/log/pia-urls.log`) for the container's whole life; `--all` prints every logged request |
 | `pia dindlog [NAME]` | Nested-container guard refusals of the agent's throwaway Docker daemon — the reasons behind opaque `runc did not terminate successfully` errors; works even after a guard kill-switch exit (reads the log from the container layer) |
 
-Containers are grouped under the `pia` project by plain `docker --label` stamping (`com.docker.compose.project=pia`, plus a per-container `config-hash` that project views require) — compose is never called and no compose file is used, so `docker ps --filter label=com.docker.compose.project=pia` and Docker Desktop show all agent instances as one project. Containers are named with the `pia-` prefix. If no `NAME` is provided, a random name is generated (e.g., `pia-k3m9x2p1`). Install the CLI globally with `bash harnesses/pia/scripts/install-pia.sh`. The test suite supports filtering to specific commands via `bash harnesses/pia/scripts/run-tests.sh run stop` to skip slow Docker-based tests; the provider-extension unit tests (`extensions/__test__/`, node-based, no Docker) run in every full run and can be selected alone with `run-tests.sh extensions`.
+Containers are grouped under the `pia` Docker project by label stamping (`docker
+--label`, never compose), so `docker ps --filter
+label=com.docker.compose.project=pia` and Docker Desktop show all agent
+instances as one project; names carry the `pia-` prefix, randomized when no `NAME`
+is given. Install the CLI globally with `bash
+harnesses/pia/scripts/install-pia.sh`. `bash harnesses/pia/scripts/run-tests.sh
+[command ...]` filters to specific commands to skip the slow Docker-based ones;
+the provider-extension tests (`extensions/__test__/`, node-based, no Docker) run
+in every full run and alone with `run-tests.sh extensions`.
 
 ---
 
 ## Key Technical Details
 
+Each server's own `README.md` is the agent-facing view (endpoints, env vars,
+usage, troubleshooting) and `specs/` documents the upstream face it proxies.
+Recorded here only what is true across the repo or must not be broken by an
+edit.
+
 ### github-proxy
 
-- **Whitelist**: 29 regex patterns covering PR CRUD, reviews, review comments (incl. comment-scoped get/update/delete at `/pulls/comments/{id}`, plus replies and reactions), review reactions, merge, commits, files, requested reviewers (list/add/remove via `/pulls/{n}/requested_reviewers`, with the hyphenated `requested-reviewers` alias auto-normalized), issue CRUD, issue comments (incl. comment-scoped get/update/delete at `/issues/comments/{id}`), issue labels, issue assignees (add/remove only — GitHub implements no GET there, and its `GET /repos/{owner}/{repo}/assignees/{assignee}` check route is not whitelisted), repository labels, and `/user`.
-- **Auth**: Bearer token injected from `GITHUB_PERSONAL_ACCESS_TOKEN` env var.
-- **Headers**: Combines duplicate `Accept` headers, strips hop-by-hop headers (`Connection`, `Keep-Alive`, `Transfer-Encoding`), sets `User-Agent: pr-proxy/1.0`.
-- **Network skill**: Auto-detects Docker environment and sets `PROXY` to `host.docker.internal:8086` when running inside a container.
+- The PAT is the proxy's own: a client `Authorization` header never reaches
+  GitHub. Duplicate `Accept` headers are merged, hop-by-hop headers stripped,
+  and a fixed `User-Agent` is set — GitHub wants a single merged `Accept`.
+- The whitelist in `github_proxy/whitelist.py` is grouped by purpose; the
+  README table is its agent-facing view. Paths GitHub does not implement the way
+  you would expect (comment-scoped get/update/delete, underscored
+  `requested_reviewers`, no GET on issue assignees) are encoded there and listed
+  in the README.
 
 ### odoo-proxy
 
-- **Session management**: Two-step Odoo login (GET `/web/login` for CSRF token → POST with credentials). Session cookies are persisted and refreshed on expiry (45 min default, configurable via `ODOO_SESSION_TIMEOUT`).
-- **RPC**: Uses Odoo's `/web/dataset/call_kw` JSON-RPC endpoint for `project.task.web_read` and `/mail/thread/messages` for fetching messages; notes are posted through Odoo's dedicated `/mail/message/post` route (call_kw cannot record-target `message_post` — `body` is its first positional parameter).
-- **Configuration**: Reads 4 environment variables (`ODOO_DB`, `ODOO_URL`, `ODOO_USER`, `ODOO_PASSWORD`), which are loaded from `secrets/` files by the Docker scripts. Validates all exist at startup.
-- **Endpoints**: Only `/task/data?id=<task_id>`, `/task/messages?id=<id>`, and `/task/message?id=<id>` (POST) are allowed. All others return 404.
-
-### tasks-server
-
-- **Storage**: Tasks stored as `.md` files with YAML frontmatter under `/data/tasks/` (configurable via `TASKS_DIR`). File names follow `{id:03d}_{title}.md` pattern.
-- **Auto-increment IDs**: `.counter.json` persists the next ID across restarts.
-- **Filtering**: `GET /tasks` supports `?project=` and `?status=` query parameters for filtering.
-- **Partial updates**: `PATCH /tasks/{id}` merges provided fields into existing task.
-- **Project creation**: `POST /projects` creates a new project directory.
-- **Web UI**: Zero-dependency `ui/index.html` served at `/ui` — search, filters, task editing, create modal with inline project creation, delete confirmation, keyboard shortcuts.
+- The proxy owns the Odoo web session and refreshes it on expiry; the login
+  handshake, the RPC routes and the live captures are in `specs/odoo/`.
+- Notes post through Odoo's dedicated mail route, not `call_kw` — `call_kw`
+  cannot record-target `message_post`.
 
 ### llm-proxy
 
-- **Route table**: `whitelist.py` defines `Route` entries (prefix → target + `(method, path)` whitelist + optional path aliases). The prefix is stripped and aliases applied before forwarding — the public `/openrouter/v1/chat/completions` is rewritten to openrouter.ai's `/api/v1/chat/completions`, while `/mlx-serve` passes through unchanged; unknown prefixes 404, whitelisted paths with the wrong method 405.
-- **No translation**: requests/responses pass through byte-for-byte in the provider's native dialect; SSE (`text/event-stream`) responses are copied chunk-by-chunk with a flush per chunk. The proxy never rewrites model ids or picks models — that stays in the agent.
-- **Credential handling**: the OpenRouter key is injected as a Bearer token (client `Authorization` overridden); for credential-free routes (mlx-serve) client auth is stripped. A route with missing credentials is disabled (404) rather than failing at startup.
-- **Policy**: optional `ALLOWED_MODELS` list polices the `model` field of completion bodies — both `/chat/completions` and `/messages` dialects, on every route (403 if not listed; 400 if the list is set but the body carries no parsable model); optional `LLM_PROXY_TOKEN` gates all requests with `Authorization: Bearer <token>` (401 otherwise, constant-time compare) so other host processes can't ride the proxy.
-- **HTTP/1.0 responses**: `Transfer-Encoding` is stripped, so connection close is what signals end-of-body for streamed responses; `ThreadingHTTPServer` with daemon threads (all five services) keeps concurrent sessions independent of shutdown.
+- One host, one prefix per provider; the prefix is stripped and upstream path
+  aliases applied before forwarding. Requests and responses pass through in the
+  provider's own dialect — the proxy never translates or picks models.
+- Credentials are injected per route, and a route whose credentials are missing
+  is disabled (404) rather than failing at startup; client `Authorization` is
+  overridden on credentialed routes and stripped on credential-free ones.
+- `ALLOWED_MODELS` and `LLM_PROXY_TOKEN` are the optional policy gates.
 
 ### thunderbird-proxy
 
-- **Command bridge, not a reverse proxy**: a WebExtension cannot listen on a port, so the add-on dials out — it registers via `POST /addon/hello`, long-polls `GET /addon/poll` (30 s window), and posts results to `POST /addon/result`. Agent requests block on a per-command `threading.Event` in `bridge.py` and get 504 on disconnect (add-on silent > 90 s) or timeout (`COMMAND_TIMEOUT`, 75 s default); an add-on-reported failure maps to 502.
-- **Closed command set**: `whitelist.py` derives `COMMANDS` from the agent-face table (accounts.list, identities.list, folders.list/create/markRead/update/delete, messages.list, messages.search, messages.move/mark/trash, message.get/send/draft/update/delete); the add-on's dispatcher refuses everything else. Bulk operations batch at Thunderbird's API level (one call per folder/selection, never one round-trip per message — the per-message pattern is what hits IMAP rate limits): id arrays for `messages.move`/`messages.trash` (backed by `browser.messages.move`/`browser.messages.delete`) and, for bulk read/star, the set-level `nsIMsgFolder.markMessagesRead`/`markMessagesFlagged` — executed by a dedicated `mailBulk` experiment API (`addon/bulk/`, the add-on's only non-sandboxed code: two fixed methods, nothing else; the WebExtension API has no set-level update for a selection of messages — whole-folder `folders.markAsRead` is the only native exception — and the UI's bulk marking uses these same calls). Its ids resolve through the extension's own message manager (the same lookup `messages.update` uses), so `/mail/mark` needs no folder; every id resolves before anything is marked — one stale id marks nothing and names itself (ids are per-session). Tags stay per-message. Moves re-key ids (per-folder session keys — agents must re-list after moving) and a move that times out with 504 often still completes server-side; the docs tell agents to re-list before retrying. Add-on face is exactly `/addon/{hello,poll,result,status}`. Mail is never destroyed: `message.delete` always moves to Trash (options `{deletePermanently:false}`; trash membership detected via the folder's `specialUse` array, resolved through `folders.query` and refused when undeterminable — the guard fails closed), and `folders.delete` refuses folders whose own or nested subtree still holds messages (subtree derived from folder paths, independent of how `getSubFolders` shapes its result). Every dispatched command runs under an add-on-side deadline (default and maximum 60 s, so it cannot outrun the `COMMAND_TIMEOUT` default; rate-limited IMAP moves alone measure ~20-60 s) (Thunderbird calls can hang forever — e.g. `folders.rename` onto a name the server already has — and a wedged call would otherwise silence the bridge; the wedged prompt itself survives the abort, so folder commands keep timing out until it is dismissed); IMAP folder deletion is broken upstream (bug 2013929) and surfaces as a clean 502.
-- **Per-face tokens + signed responses**: `THUNDERBIRD_PROXY_TOKEN` gates the agent face, `THUNDERBIRD_ADDON_TOKEN` the add-on face — both required at startup (`validate_config()` exits without any of the three) and checked with a constant-time compare; unlike the llm-proxy there is no open default because the proxy can read and send mail. The proxy also authenticates *to the add-on*: every add-on-face response carries `X-Proxy-Proof = HMAC-SHA256(THUNDERBIRD_ADDON_SECRET, "<X-Addon-Nonce>\n<body>")` over a per-request nonce, and the add-on refuses to execute a command whose dispatch response it cannot verify — a process squatting the port cannot forge commands, and captures at most the add-on token, which is useless on the agent face.
-- **Add-on**: MV2 persistent background page (long-poll survives across the loop), Thunderbird >= 153 (`messages.sendMessage`/`saveMessage`), permissions `accountsRead`/`accountsFolders`/`messagesRead`/`messagesUpdate`/`messagesMove`/`messagesDelete`/`messages.save`/`messages.send`/`compose`/`compose.send`/`storage` + `http://localhost:8090/*` and `http://127.0.0.1:8090/*` (the old `messagesModify` no longer unlocks the modify APIs on recent TB — ungranted functions are silently stripped, surfacing as "is not a function": folder management needs `accountsFolders` for `folders.create`/`rename`/`delete`, and renaming goes through `folders.rename` since `folders.update` now only edits `isFavorite`; `messages.sendMessage` is gated by `messages.send`, **not** by `compose.send` — live-verified negative on TB 161 — and some older builds' manifest validators refuse the `messages.send` string, so `message.send` falls back to the compose window (`compose.beginNew` + `compose.sendMessage`, gated by `compose`+`compose.send`) whenever `messages.sendMessage` is missing). The MV2 background page is sandboxed and cannot reach XPCOM, so the one set-level-flag operation lives in a `mailBulk` experiment API (`bulk/schema.json` + `bulk/api.js`, whose `addon_parent` parent script runs chrome-side); it resolves session message ids through the extension's own message manager and calls only `markMessagesRead`/`markMessagesFlagged`. Proxy URL, add-on token, response secret, and the command deadline (`commandTimeoutSec`, options page, default 60 s, clamped 5-60) are configured via `browser.storage.local`; a saved change re-registers the bridge without a restart; exponential backoff while the proxy is down; badge shows bridge state. Thunderbird publishes no machine-readable spec for these APIs, so every upstream call the bridge makes, the shapes observed on a live build, and the still-unverified assumptions are recorded in `specs/thunderbird/thunderbird-api.md`.
-- **Nothing persisted**: commands and results only live in the in-memory queue; no mail content touches disk.
+- Not a reverse proxy: the add-on dials out (register → long-poll → result) and
+  agent requests block on the in-memory queue in `bridge.py`. Add-on disconnect
+  or deadline → 504; an add-on-reported failure → 502.
+- The command set is closed and derived from the agent-face route table in
+  `whitelist.py`; the add-on's dispatcher refuses everything else, and the
+  Python and node suites pin both sides to one shared list.
+- Three mandatory secrets and a token per face; every add-on-face response is
+  signed, and the add-on refuses to execute a command whose dispatch response it
+  cannot verify — a process squatting the port cannot forge work.
+- Mail is never destroyed: message delete always moves to Trash, folder delete
+  refuses any folder whose own or nested subtree still holds messages (subtree
+  derived from folder paths, not from a tree walk), and every dispatched command
+  runs under an add-on-side deadline because Thunderbird calls can hang forever.
+- Nothing is persisted — commands and results live only in the in-memory queue,
+  and no mail content touches disk.
+- Observed upstream shapes, verified vs assumed, and open questions:
+  `specs/thunderbird/thunderbird-api.md`.
 
 ---
 

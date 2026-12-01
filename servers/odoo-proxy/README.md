@@ -111,58 +111,5 @@ curl "http://localhost:8087/unknown"
 
 ## Agent Skills
 
-Three skill files are included so an agent can use the proxy directly. All teach the agent to call the proxy via `curl` to `localhost:8087` — no Odoo credentials or session management needed.
+[`odoo-get-task-data`](../../skills/odoo-proxy/odoo-get-task-data/SKILL.md), [`odoo-get-task-messages`](../../skills/odoo-proxy/odoo-get-task-messages/SKILL.md), [`odoo-post-task-message`](../../skills/odoo-proxy/odoo-post-task-message/SKILL.md) — each drives this server over `curl` at `localhost:8087`. What each one covers is in its own `SKILL.md`. Install steps, the subfolder rule, and the container-vs-host network rule every skill implements are in the repository `AGENTS.md`, "Agent Skills".
 
-### Docker networking (auto-detection)
-
-When the agent runs inside a Docker container, `localhost` points to the container itself, not the host. All skill files include an auto-detection snippet that checks for `.dockerenv` and cgroup markers, then sets `PROXY` to `http://host.docker.internal:8087` when appropriate.
-
-If you use a custom setup (e.g., WSL2, VM-based containers), you may need to adjust the detection logic or set `PROXY` manually.
-
-### `skills/odoo-proxy/odoo-get-task-data/SKILL.md`
-
-For reading task fields:
-
-- **Read task fields** — `GET /task/data?id=<task_id>` via `project.task.web_read`
-- **Extract common fields** — name, priority, stage, users, deadline, progress, description
-
-### `skills/odoo-proxy/odoo-get-task-messages/SKILL.md`
-
-For reading thread messages:
-
-- **Read thread messages** — `GET /task/messages?id=<id>` via `mail.thread.messages`
-- **Filter and iterate** — comments only, messages with attachments, message listing
-
-### `skills/odoo-proxy/odoo-post-task-message/SKILL.md`
-
-For posting messages to a task thread:
-
-- **Post a note** — `POST /task/message?id=<id>` via Odoo's `/mail/message/post` route
-- **Simple format** — `{ "body": "..." }` with optional `message_type` and `subtype_xmlid`
-- **Message types** — internal notes, public messages, email notifications
-
-### Using the skills in harnesses
-
-To make the skills available to an agent, copy the skill directories into the agent's skills path, `~/.pi/agent/skills/`, preserving the feature subfolder. Run these **from the repository root** (`cd "$(git rev-parse --show-toplevel)"` — not from `servers/odoo-proxy/`, where this README lives):
-
-```bash
-# copy odoo skills (from the repo root)
-mkdir -p ~/.pi/agent/skills/odoo-proxy
-cp -r skills/odoo-proxy/odoo-get-task-data ~/.pi/agent/skills/odoo-proxy/
-cp -r skills/odoo-proxy/odoo-get-task-messages ~/.pi/agent/skills/odoo-proxy/
-cp -r skills/odoo-proxy/odoo-post-task-message ~/.pi/agent/skills/odoo-proxy/
-```
-
-The skills will then be automatically discovered by the agent on every conversation. To verify they loaded:
-
-```bash
-ls ~/.pi/agent/skills/odoo-proxy/odoo-get-task-data/SKILL.md
-ls ~/.pi/agent/skills/odoo-proxy/odoo-get-task-messages/SKILL.md
-ls ~/.pi/agent/skills/odoo-proxy/odoo-post-task-message/SKILL.md
-```
-
-If you keep this repo's skills elsewhere, symlink the feature folder instead (works from any directory — `git rev-parse` resolves the repo root):
-
-```bash
-ln -s "$(git rev-parse --show-toplevel)/skills/odoo-proxy" ~/.pi/agent/skills/odoo-proxy
-```

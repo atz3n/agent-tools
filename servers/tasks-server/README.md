@@ -194,44 +194,5 @@ curl http://localhost:8088/unknown
 
 ## Agent Skills
 
-One skill file is included so an agent can use the server directly. It teaches the agent to call the server via `curl` to `localhost:8088` — no credentials or storage management needed.
+[`tasks-server`](../../skills/tasks-server/tasks-server/SKILL.md) — drives this server over `curl` at `localhost:8088`. What each one covers is in its own `SKILL.md`. Install steps, the subfolder rule, and the container-vs-host network rule every skill implements are in the repository `AGENTS.md`, "Agent Skills".
 
-### Docker networking (auto-detection)
-
-When the agent runs inside a Docker container, `localhost` points to the container itself, not the host. All skill files include an auto-detection snippet that checks for `.dockerenv` and cgroup markers, then sets `PROXY` to `http://host.docker.internal:8088` when appropriate.
-
-If you use a custom setup (e.g., WSL2, VM-based containers), you may need to adjust the detection logic or set `PROXY` manually.
-
-### `skills/tasks-server/tasks-server/SKILL.md`
-
-Full agent skill for managing tasks:
-
-- **List tasks** — `GET /tasks` with optional `?project=` and `?status=` filters
-- **Get task** — `GET /tasks/{id}`
-- **Create task** — `POST /tasks` with title, project, priority, due_date, tags, description
-- **Update task** — `PATCH /tasks/{id}` for partial updates
-- **Delete task** — `DELETE /tasks/{id}`
-- **List projects** — `GET /projects`
-- **Create project** — `POST /projects` with a project name
-
-### Using the skills in harnesses
-
-To make the skills available to an agent, copy the skill directory into the agent's skills path, `~/.pi/agent/skills/`, preserving the feature subfolder. Run these **from the repository root** (`cd "$(git rev-parse --show-toplevel)"` — not from `servers/tasks-server/`, where this README lives):
-
-```bash
-# copy the tasks-server skill (from the repo root)
-mkdir -p ~/.pi/agent/skills/tasks-server
-cp -r skills/tasks-server/tasks-server ~/.pi/agent/skills/tasks-server/
-```
-
-The skill will then be automatically discovered by the agent on every conversation. To verify it loaded:
-
-```bash
-ls ~/.pi/agent/skills/tasks-server/tasks-server/SKILL.md
-```
-
-If you keep this repo's skills elsewhere, symlink the feature folder instead (works from any directory — `git rev-parse` resolves the repo root):
-
-```bash
-ln -s "$(git rev-parse --show-toplevel)/skills/tasks-server" ~/.pi/agent/skills/tasks-server
-```

@@ -81,7 +81,7 @@ both providers in one place:
   maps, `~latest` virtual models, per-key filtering and Anthropic-dialect
   handling are all preserved.
 - `mlx-serve` — a native **dynamic** provider whose catalog is discovered
-  live from `/mlx-serve/v1/models` (issue #14).
+  live from `/mlx-serve/v1/models`.
 
 Configuration is two container env vars, mirrored on the proxy side:
 `LLM_PROXY_URL` (base URL, default `http://host.docker.internal:8089`) and

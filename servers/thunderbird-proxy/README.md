@@ -120,16 +120,15 @@ The add-on source is in [`addon/`](addon/).
 - **`browser.folders.create is not a function`** (or `rename`/`delete`) —
   Thunderbird silently strips WebExtension functions whose permission is not
   granted. Folder management needs the **`accountsFolders`** permission (plus
-  `accountsRead`; `folders.delete` also uses `messagesDelete`), which older
-  bridge versions did not declare. Rebuild the xpi
+  `accountsRead`; `folders.delete` also uses `messagesDelete`). Rebuild the xpi
   (`./scripts/build-addon.sh`) and reinstall it — a reload of an old build is
   not enough.
 - **`browser.messages.sendMessage is not a function`** on `POST /mail/send` —
   the same silent-stripping symptom: `messages.sendMessage` is gated by the
   **`messages.send`** permission (`compose`/`compose.send` do not unlock it).
-  Since 1.4.4 the manifest declares `messages.send` and the add-on also falls
-  back to the compose-window send (`compose.beginNew` + `compose.sendMessage`)
-  whenever the function is missing, so sending works either way. If the
+  The manifest declares `messages.send`, and the add-on also falls back to the
+  compose-window send (`compose.beginNew` + `compose.sendMessage`) whenever the
+  function is missing, so sending works either way. If the
   *whole add-on* fails to install after a rebuild, the running Thunderbird
   rejects the `messages.send` permission string — drop that one line from
   `addon/manifest.json`, rebuild, and rely on the fallback.
@@ -267,28 +266,16 @@ from the xpi it writes to `dist/`.
 - Nothing is persisted: commands and results only live in the in-memory
   queue; no message content touches disk.
 - The add-on executes only the closed command set with checked parameters.
-- **Experiment API for bulk flags**: the WebExtension API has no set-level
-  flag update for a *selection* of messages (whole-folder `folders.markAsRead`
-  is the only native exception), so bulk read/star is the one operation that
-  runs outside it.
-  It lives in a dedicated `mailBulk` experiment API (`bulk/`) whose parent
-  script has the chrome-side access the sandboxed background page lacks; it
-  calls exactly two folder methods
-  (`markMessagesRead`/`markMessagesFlagged`, the ones Thunderbird's own UI
-  uses) and nothing else. Message ids resolve through the extension's own
-  message manager — the same lookup a single `PATCH /mail/{id}` uses — so
-  bulk and single flagging address messages identically. Everything else,
-  including all reads and deletes, stays on the permission-gated
-  WebExtension APIs.
-- **Mail is never destroyed.** `message.delete` always moves to Trash
-  (options `{ deletePermanently: false }`, never omitted-to-true or set)
-  and refuses messages already in a trash-type folder — and fails closed,
-  refusing the delete when trash membership cannot be determined (the
-  header's folder is resolved via `folders.query` first). `folders.delete`
-  refuses folders whose own or nested subtree still holds messages (the
-  subtree is derived from folder paths, so it does not depend on how
-  `getSubFolders` shapes its result), so no command can permanently delete
-  mail.
+- **Experiment API for bulk flags**: bulk read/star is the one operation that
+  runs outside the permission-gated WebExtension APIs, in the `mailBulk`
+  experiment API (`bulk/`), whose parent script has the chrome-side access the
+  sandboxed background page lacks. It exposes two fixed methods and nothing
+  else; everything else — all reads, moves and deletes — stays on the gated
+  APIs. Surface and rationale: `specs/thunderbird/thunderbird-api.md`.
+- **Mail is never destroyed.** `message.delete` always moves to Trash and
+  refuses messages already there, failing closed when trash membership cannot
+  be determined; `folders.delete` refuses any folder whose own or nested
+  subtree still holds messages. No command permanently deletes mail.
 - Set `ALLOWED_SENDERS` if agents should only mail known addresses.
 
 ## Known limitations
@@ -299,23 +286,20 @@ from the xpi it writes to `dist/`.
   moved to Trash server-side even though Thunderbird reports failure. Deletion
   works on Local Folders; the empty-folder guard always runs first, so nothing
   with mail in it (or in its sub-folders) is ever removed.
-- A folder rename can hang inside Thunderbird on server-side name conflicts
-  (observed with providers that rename on the server). The add-on pre-checks
-  sibling collisions and aborts any command that exceeds its deadline (options
-  page, default and maximum 60 s), so the bridge survives — the agent gets a
-  timeout error instead of a silent wedge. The abort does not release the wedge
-  itself: the parked Thunderbird prompt survives it, so further folder
-  commands keep timing out (and the proxy keeps 504/502-ing them) until the
-  user dismisses the prompt in Thunderbird. Keep `COMMAND_TIMEOUT` above the
-  add-on deadline — below it the proxy times out first and the add-on's late
-  result lands on an already-popped command.
+- A folder rename can hang inside Thunderbird on server-side name conflicts.
+  The add-on pre-checks sibling collisions and aborts any command past its
+  deadline (options page), so the bridge survives — the agent gets a timeout
+  instead of a silent wedge. The abort does not release the wedge itself: the
+  parked Thunderbird prompt survives it, so folder commands keep timing out
+  until the user dismisses it. Keep `COMMAND_TIMEOUT` above the add-on deadline
+  — below it the proxy times out first and the add-on's late result lands on an
+  already-popped command.
 - **Moves re-key message ids and can outlive their timeout.** Session
-  message ids are per-folder: after a move the message has a new id in the
-  destination folder, so agents must re-list before touching a message they
-  just moved. And moves on rate-limited providers are slow (~20-60 s, worse
-  under throttling): a `504` from the proxy does not mean the move failed — the
-  server-side move often still completes after the timeout. Re-list both folders before
-  retrying rather than blind-retrying the move.
+  message ids are per-folder, so after a move an agent must re-list before
+  touching the message again. Moves on rate-limited providers are slow enough
+  that a `504` does not mean the move failed — the server-side move often
+  completes after the timeout. Re-list both folders before retrying rather than
+  blind-retrying the move.
 - One add-on instance: a second `hello` (e.g. Thunderbird on two machines
   against one proxy) replaces the first.
 - If Thunderbird goes down mid-command, the waiting request fails with the

@@ -43,27 +43,21 @@ Handing an agent a GitHub token or an Odoo login is risky and noisy: the credent
 - **Zero dependencies** — stdlib-only Python, so images are tiny, audits are trivial, and nothing rots.
 - **Agent-ready** — each service ships matching `SKILL.md` files so any agent can learn the API by reading one markdown file and calling it with `curl`.
 
-```
-Agent (pia container) → curl → localhost:8086 (github-proxy)  → api.github.com
-Agent (pia container) → curl → localhost:8087 (odoo-proxy)    → your Odoo instance
-Agent (pia container) → curl → localhost:8088 (tasks-server)  → markdown files on a volume
-Agent (pia container) → curl → localhost:8089 (llm-proxy)     → openrouter.ai / local model server
-Agent (pia container) → curl → localhost:8090 (thunderbird-proxy) → Thunderbird (via bridge add-on)
-```
-
 | Server | Port | What it does |
 |--------|------|--------------|
 | [github-proxy](servers/github-proxy/) | 8086 | Reverse proxy for the GitHub REST API, restricted to pull requests, reviews, review comments, and issues. Injects a PAT as a Bearer token. |
 | [odoo-proxy](servers/odoo-proxy/) | 8087 | Application server over Odoo: manages the login session internally and exposes `/task/data`, `/task/messages`, and `/task/message` for project tasks. |
 | [tasks-server](servers/tasks-server/) | 8088 | REST API + zero-dependency web UI for tasks stored as markdown files with YAML frontmatter, organized per project with auto-incrementing IDs. |
-| [llm-proxy](servers/llm-proxy/) | 8089 | Credential-injecting reverse proxy for LLM inference. One host:port, one path prefix per provider (`/openrouter`, `/mlx-serve`), per-route endpoint whitelist, optional model allowlist, unbuffered SSE passthrough. |
+| [llm-proxy](servers/llm-proxy/) | 8089 | Credential-injecting reverse proxy for LLM inference. One host:port, one path prefix per provider — `/openrouter` → openrouter.ai, `/mlx-serve` → a local OpenAI-compatible server — per-route endpoint whitelist, optional model allowlist, unbuffered SSE passthrough. |
 | [thunderbird-proxy](servers/thunderbird-proxy/) | 8090 | Mail for agents. REST calls become commands from a closed set, executed by a bundled Thunderbird add-on that long-polls the proxy (an add-on can't be called over HTTP, so the bridge dials out) — read, search, flag, move, delete, draft, and send through your Thunderbird identity, plus folder create/rename/delete. |
 
-Each server has its own README with endpoints, setup, and configuration.
+Each server has its own README with endpoints, setup, and configuration. How an
+agent reaches each of them — request path, port, upstream — is the routing diagram
+in [AGENTS.md](AGENTS.md), "Architecture".
 
 ## Agent Skills (`skills/`)
 
-`SKILL.md` files that teach an agent how to use each tool — plain markdown, `curl`-based, no MCP or JSON-RPC needed. Skills auto-detect whether they run inside Docker and switch between `localhost` and `host.docker.internal` — so the same skill works interactively on the host and inside a `pia` container.
+`SKILL.md` files that teach an agent how to use each tool — plain markdown, `curl`-based, no MCP or JSON-RPC needed, and container-aware (`localhost` vs `host.docker.internal` auto-detected).
 
 | Feature | Skills |
 |---------|--------|
@@ -75,7 +69,7 @@ Each server has its own README with endpoints, setup, and configuration.
 | thunderbird-proxy | `thunderbird-mail` |
 | misc | `codebase-review`, `codebase-review-autopilot`, `loop-prompt`, `incident-report` |
 
-Install by copying a skill's directory into your agent's skills folder (e.g. `~/.pi/agent/skills/<feature>/<skill>/`).
+Install into `~/.pi/agent/skills/<feature>/<skill>/` — the exact commands, the subfolder rule and the symlink variant are in [AGENTS.md](AGENTS.md), "Agent Skills".
 
 ## Templates (`templates/`)
 
