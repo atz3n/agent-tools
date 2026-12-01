@@ -234,7 +234,7 @@ class TestTaskCRUD(unittest.TestCase):
         self.assertEqual(task['filename'], '001_move-me.md')
         self.assertTrue(os.path.exists(os.path.join(self.tmpdir, 'beta', '001_move-me.md')))
         self.assertFalse(os.path.exists(os.path.join(self.tmpdir, 'alpha', '001_move-me.md')))
-        # 6.8 — the source project directory is kept, even when now empty
+        # The source project directory is kept, even when now empty
         self.assertIn('alpha', storage.list_projects())
 
     def test_update_task_invalid_project_ignored(self) -> None:
@@ -618,13 +618,13 @@ class TestHandlerEndpoints(unittest.TestCase):
         self.assertIn('invalid priority', body['error'])
 
     def test_post_invalid_priority_rejected(self) -> None:
-        """7.1 — priority is enum-gated on write, like status."""
+        """Priority is enum-gated on write, like status."""
         status_code, body = self._post_body({"title": "X", "priority": "urgent"})
         self.assertEqual(status_code, 400)
         self.assertIn('invalid priority', body['error'])
 
     def test_post_xss_priority_rejected(self) -> None:
-        """7.1 — the stored-XSS payload must never reach storage."""
+        """The stored-XSS payload must never reach storage."""
         status_code, body = self._post_body(
             {"title": "pri", "priority": "<img src=x onerror=alert(1)>"}
         )
@@ -633,7 +633,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         self.assertEqual(storage.list_tasks(), [])
 
     def test_post_patch_xss_priority_rejected(self) -> None:
-        """7.1 — the PATCH twin of the XSS gate."""
+        """The PATCH twin of the XSS gate."""
         status_code, body = self._patch_body(
             {"priority": "<img src=x onerror=alert(1)>"}
         )
@@ -719,7 +719,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         data = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
         self.assertEqual(data['error'], 'invalid JSON body')
 
-    # --- project-name safety (storage traversal, review 2.1) -------------------------
+    # --- project-name safety (storage traversal) --------------------------------------
 
     def _post_json(self, handler: Any, obj: dict) -> None:
         payload = json.dumps(obj).encode()
@@ -751,7 +751,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         self.assertEqual(status, 400)
 
     def test_create_task_project_trailing_newline_rejected(self) -> None:
-        """8.1 — a trailing newline must not be treated as a valid project name."""
+        """A trailing newline must not be treated as a valid project name."""
         handler = _make_handler()
         self._capture_status(handler)
         self._post_json(handler, {"title": "X", "project": "rev-newline\n"})
@@ -882,7 +882,7 @@ class TestStaticFileServing(unittest.TestCase):
         self.assertEqual(data['error'], 'file not found')
 
     def test_css_directory_returns_404_not_crash(self) -> None:
-        """Review 2.3 — '/css/' is whitelisted and names a directory; it must
+        """'/css/' is whitelisted and names a directory; it must
         404 cleanly instead of raising IsADirectoryError."""
         handler = _make_handler()
         handler.path = '/css/'
@@ -948,7 +948,7 @@ class TestParseValue(unittest.TestCase):
 
     def test_quoted_string_with_comma(self) -> None:
         """Quoted strings containing commas should not be split into arrays."""
-        # This tests the fix: quote stripping must happen before comma check
+        # Quote stripping must happen before the comma check
         result = storage._parse_value('"hello, world"')
         self.assertEqual(result, 'hello, world')
 
@@ -1238,7 +1238,7 @@ class TestProxyRouting(unittest.TestCase):
         self.assertEqual(status, 200)
 
     def test_head_task_id_mirrors_get_404(self) -> None:
-        """Review 2.2 — HEAD on a missing task id must 404 like GET."""
+        """HEAD on a missing task id must 404 like GET."""
         status, _ = self._head('/tasks/999')
         self.assertEqual(status, 404)
 
@@ -1425,8 +1425,6 @@ class TestStorageEdgeCases(unittest.TestCase):
         self.assertIs(fm['flag'], False)
 
     # --- helpers ---------------------------------------------------------------------
-    # (the former _task_file_path/_internal_keys helpers were removed as dead code;
-    #  create_task/update_task build paths inline through _ensure_project_dir)
 
     def test_ensure_project_dir_rejects_traversal(self) -> None:
         """Names that could escape TASKS_DIR raise ValueError at the choke point."""
@@ -1501,7 +1499,7 @@ class TestStorageEdgeCases(unittest.TestCase):
 
 
 class TestRequestBodyValidation(unittest.TestCase):
-    """4.1 — malformed body/metadata answers 400, never a crashed handler."""
+    """Malformed body/metadata answers 400, never a crashed handler."""
 
     def _handler_with_body(self, body: bytes) -> ProxyHandler:
         handler = _make_handler()
@@ -1578,7 +1576,7 @@ class TestRequestBodyValidation(unittest.TestCase):
 
 
 class TestLongTitlesAndEscapes(unittest.TestCase):
-    """5.1/5.2 — long titles and special characters never break the write path."""
+    """Long titles and special characters never break the write path."""
 
     def setUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp()
@@ -1644,7 +1642,7 @@ class TestLongTitlesAndEscapes(unittest.TestCase):
 
 
 class TestUnreadableTaskFiles(unittest.TestCase):
-    """6.3 — one odd task file must never take down a read endpoint."""
+    """One odd task file must never take down a read endpoint."""
 
     def setUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp()
@@ -1691,7 +1689,7 @@ class TestUnreadableTaskFiles(unittest.TestCase):
 
 
 class TestProjectDirPreserved(unittest.TestCase):
-    """6.8 — deleting/moving a task never removes the project directory."""
+    """Deleting/moving a task never removes the project directory."""
 
     def setUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp()
@@ -1719,7 +1717,7 @@ class TestProjectDirPreserved(unittest.TestCase):
 
 
 class TestDueDateFormat(unittest.TestCase):
-    """6.1 — due_date is validated as YYYY-MM-DD (kills the raw-interpolation XSS vector)."""
+    """Due_date is validated as YYYY-MM-DD (kills the raw-interpolation XSS vector)."""
 
     def _post(self, body: dict) -> tuple[int, dict]:
         self.tmpdir = tempfile.mkdtemp()
@@ -1784,7 +1782,7 @@ class TestDueDateFormat(unittest.TestCase):
 
 
 class TestUiEscaping(unittest.TestCase):
-    """6.1 — the UI must escape attribute/JS contexts holding task data."""
+    """The UI must escape attribute/JS contexts holding task data."""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -1814,34 +1812,28 @@ class TestUiEscaping(unittest.TestCase):
         self.assertNotIn("'<a href=\"$2\"", self.src)
 
     def test_badges_escape_their_label(self) -> None:
-        """7.1 — both badges interpolate the value; both must escape it."""
+        """Both badges interpolate the value; both must escape it."""
         self.assertIn("${escapeAttr(s || 'open')}", self.src)
         self.assertIn("${escapeAttr(p || 'medium')}", self.src)
         self.assertNotIn("${s || 'open'}", self.src)
         self.assertNotIn("${p || 'medium'}", self.src)
 
     def test_update_field_reports_failed_patches(self) -> None:
-        """7.3 — a failed PATCH must toast and reload, like every other mutation."""
+        """A failed PATCH must toast and reload, like every other mutation."""
         self.assertIn('Failed to update ${field}', self.src)
         self.assertIn("toast(data.error || `Failed to update ${field}`, true)", self.src)
 
     def test_default_project_option_is_conditional(self) -> None:
-        """8.2 — the hardcoded 'default' option must not duplicate a real project."""
-        # The two dropdowns that can show 'default' must gate on whether the
-        # dynamic list already contains it.
+        """The hardcoded 'default' option must not duplicate a real project."""
+        # Both dropdowns that can show 'default' must gate on the dynamic list
+        # already containing it, and generate the option into a local rather
+        # than appending it unconditionally.
         self.assertGreaterEqual(self.src.count("projects.includes('default')"), 2)
-        # Each occurrence must sit inside a ternary that omits the option when
-        # 'default' is already present.
-        for site in ('create modal', 'detail panel'):
-            with self.subTest(site=site):
-                pass  # The count + the source rewrite below are the guard.
-        # Verify the default option is generated into a local rather than an
-        # unconditional trailing append.
         self.assertIn("projects.includes('default') ? '' :", self.src)
 
 
 class TestStaticQueryStringHandling(unittest.TestCase):
-    """6.5 — GET must open the query-stripped file, mirroring HEAD."""
+    """GET must open the query-stripped file, mirroring HEAD."""
 
     def _get_status(self, path: str) -> int:
         handler = cast(Any, _make_handler())
@@ -1875,12 +1867,12 @@ class TestStaticQueryStringHandling(unittest.TestCase):
         self.assertEqual(self._head_status('/css/nope.css?v=2'), self._get_status('/css/nope.css?v=2'))
 
     def test_head_tasks_bad_project_filter_mirrors_get_400(self) -> None:
-        """6.7 — HEAD mirrors GET's 400 for an unsafe project filter."""
+        """HEAD mirrors GET's 400 for an unsafe project filter."""
         self.assertEqual(self._head_status('/tasks?project=../etc'), 400)
 
 
 class TestPass6Documentation(unittest.TestCase):
-    """Guardrails for the gate-script interpreter name (6.10)."""
+    """Guardrails for the gate-script interpreter name."""
 
     def test_gate_scripts_use_python3(self) -> None:
         scripts_dir = os.path.join(
@@ -1894,7 +1886,7 @@ class TestPass6Documentation(unittest.TestCase):
 
 
 class TestProjectNameCollision(unittest.TestCase):
-    """9.1 — a project name colliding with a plain file in TASKS_DIR is a 400, not a dropped connection."""
+    """A project name colliding with a plain file in TASKS_DIR is a 400, not a dropped connection."""
 
     def setUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp()
@@ -1950,7 +1942,7 @@ class TestProjectNameCollision(unittest.TestCase):
 
 
 class TestDueDateCalendar(unittest.TestCase):
-    """9.2 — the due_date gate requires a real calendar date, not just the YYYY-MM-DD shape."""
+    """The due_date gate requires a real calendar date, not just the YYYY-MM-DD shape."""
 
     def setUp(self) -> None:
         self.tmpdir = tempfile.mkdtemp()

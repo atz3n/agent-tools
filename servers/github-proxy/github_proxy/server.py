@@ -62,14 +62,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self.wfile.write(b'{"error":"endpoint not allowed"}')
             return
 
-        # Connect to GitHub
         parsed = urlparse(TARGET)
         hostname = parsed.hostname or "api.github.com"
         conn = http.client.HTTPSConnection(
             hostname, parsed.port or 443, timeout=30
         )
 
-        # Merge headers (some headers like Accept appear twice with different MIME types)
+        # Accept can arrive twice with different MIME types; GitHub wants one merged value
         combine = {"accept"}
         headers: dict[str, str] = {}
         for key, value in self.headers.items():
@@ -79,12 +78,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             else:
                 headers[lk] = value
 
-        # Inject / override auth
+        # The credential is the proxy's own: a client Authorization never reaches GitHub
         headers["authorization"] = f"Bearer {TOKEN}"
         headers["host"] = "api.github.com"
         headers.setdefault("user-agent", "pr-proxy/1.0")
 
-        # Remove hop-by-hop headers
         for hop in ("connection", "keep-alive", "transfer-encoding"):
             headers.pop(hop, None)
 

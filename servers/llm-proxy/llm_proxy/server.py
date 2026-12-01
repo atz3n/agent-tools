@@ -165,7 +165,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         else:
             conn = http.client.HTTPConnection(hostname, port, timeout=config.UPSTREAM_TIMEOUT)
 
-        # Merge client headers, then own the credential and hop-by-hop headers.
         headers: dict[str, str] = {}
         for key, value in self.headers.items():
             lk = key.lower()

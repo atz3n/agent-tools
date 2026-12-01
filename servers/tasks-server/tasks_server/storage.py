@@ -21,9 +21,9 @@ from datetime import datetime, timezone
 from . import config
 
 # ---------------------------------------------------------------------------
-# Status/priority vocabularies (single source of truth — kept in sync with
-# README, specs/server/openapi.yml and the web UI). The HTTP layer rejects unknown
-# values; reads stay lenient (hand-edited files fall back via update_task).
+# Status/priority vocabularies — single source of truth for the HTTP layer,
+# which rejects unknown values; reads stay lenient (hand-edited files fall
+# back via update_task).
 # ---------------------------------------------------------------------------
 
 VALID_STATUSES: frozenset[str] = frozenset({"open", "in-progress", "on-hold", "done", "closed"})
@@ -34,10 +34,7 @@ VALID_PRIORITIES: frozenset[str] = frozenset({"low", "medium", "high"})
 # Project-name safety
 # ---------------------------------------------------------------------------
 
-# A project name is a single path segment: no separators, no traversal,
-# no leading dot (hidden files like .counter.json stay out of reach).
-# Everything else — letters, digits, spaces, hyphens, underscores, dots —
-# is fine, which covers every project dir created so far.
+# One path segment: a separator would escape TASKS_DIR, a leading dot reaches hidden entries like .counter.json.
 _PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]*\Z")
 
 
@@ -85,19 +82,17 @@ def _read_task_file(path: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Frontmatter parsing (no PyYAML)
+# Frontmatter parsing
 # ---------------------------------------------------------------------------
 
 _FRONTMATTER_RE = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)", re.DOTALL)
 
-# Patterns recognized inside frontmatter blocks
 _SCALAR_RE = re.compile(r'^(\w+):\s*(.+)$')
-_NULL_RE = re.compile(r'^(\w+):\s*$')
-_NULL_RE2 = re.compile(r'^(\w+):\s+None\s*$')
+_EMPTY_VALUE_RE = re.compile(r'^(\w+):\s*$')
+_EXPLICIT_NONE_RE = re.compile(r'^(\w+):\s+None\s*$')
 
 
 def _parse_value(raw: str) -> str | int | float | bool | list[str] | None:
-    """Parse a single frontmatter value string into a Python type."""
     raw = raw.strip()
     if not raw or raw.lower() == "null":
         return None
@@ -105,17 +100,15 @@ def _parse_value(raw: str) -> str | int | float | bool | list[str] | None:
         return True
     if raw.lower() == "false":
         return False
-    # Try integer
     try:
         return int(raw)
     except ValueError:
         pass
-    # Try float
     try:
         return float(raw)
     except ValueError:
         pass
-    # Inline list ["tag1", "tag2"] — check BEFORE quotes
+    # Must precede the bare-CSV branch: a list is itself comma-separated
     if raw.startswith("[") and raw.endswith("]"):
         # Writer-produced lists are JSON — parse them exactly, escaping and all.
         try:
@@ -145,7 +138,7 @@ def _parse_value(raw: str) -> str | int | float | bool | list[str] | None:
     # Strip surrounding quotes (must come before comma check)
     if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
         return raw[1:-1]
-    # Comma-separated quoted strings (array content from frontmatter regex)
+    # Bare CSV array content — only hand-written files carry it, the writer emits JSON
     if ',' in raw:
         items = []
         for item in _split_csv(raw):
@@ -158,7 +151,6 @@ def _parse_value(raw: str) -> str | int | float | bool | list[str] | None:
 
 
 def _split_csv(s: str) -> list[str]:
-    """Split a CSV string respecting quotes."""
     items: list[str] = []
     current: list[str] = []
     in_quotes = False
@@ -199,17 +191,14 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
         line = line.strip()
         if not line:
             continue
-        # Null: due_date:
-        nm = _NULL_RE.match(line)
+        nm = _EMPTY_VALUE_RE.match(line)
         if nm:
             fm[nm.group(1)] = None
             continue
-        # Null explicit: due_date: None
-        nm2 = _NULL_RE2.match(line)
+        nm2 = _EXPLICIT_NONE_RE.match(line)
         if nm2:
             fm[nm2.group(1)] = None
             continue
-        # Scalar (covers arrays like tags: ["bug", "auth"] too — _parse_value handles it)
         sm = _SCALAR_RE.match(line)
         if sm:
             key, val = sm.group(1), sm.group(2)
@@ -219,7 +208,6 @@ def parse_frontmatter(text: str) -> tuple[dict, str]:
 
 
 def format_frontmatter(fm: dict) -> str:
-    """Serialize a frontmatter dict to YAML-like text (no PyYAML)."""
     lines: list[str] = []
     for key, value in fm.items():
         if value is None:
@@ -240,16 +228,12 @@ def format_frontmatter(fm: dict) -> str:
 # Filename helpers
 # ---------------------------------------------------------------------------
 
-# Matches files like 001_fix-login.md, 042_something.md, 1000_rolled-over.md
 _TASK_FILE_RE = re.compile(r"^(\d{3,})_(.+)\.md$")
 
 
 def _filename_from_title(task_id: int, title: str) -> str:
-    """Generate a filename from a task ID and title (slug clamped to 80 chars)."""
     slug = title.lower().strip()
-    # Replace spaces with hyphens
     slug = re.sub(r"\s+", "-", slug)
-    # Keep alphanumeric, hyphens, underscores; strip everything else
     slug = re.sub(r"[^a-z0-9_-]", "", slug)
     # Clamp: a filesystem path segment caps at 255 bytes — an unclamped
     # long title would crash the write with ENAMETOOLONG.
@@ -268,7 +252,6 @@ _counter_lock = threading.Lock()  # read-modify-write must be atomic under Threa
 
 
 def _read_counter() -> int:
-    """Read the next ID counter from .counter.json."""
     path = os.path.join(config.TASKS_DIR, ".counter.json")
     with open(path, "r") as f:
         data = json.load(f)
@@ -276,7 +259,6 @@ def _read_counter() -> int:
 
 
 def _write_counter(next_id: int) -> None:
-    """Write the next ID counter to .counter.json."""
     path = os.path.join(config.TASKS_DIR, ".counter.json")
     with open(path, "w") as f:
         json.dump({"next_id": next_id}, f)
@@ -373,10 +355,8 @@ def get_task(task_id: int) -> dict | None:
                 continue
             fm, body = parse_frontmatter(content)
             result = dict(fm)
-            # Clean body for description
             desc_match = re.search(r"## Description\s*\n(.*)", body, re.DOTALL)
             result["description"] = desc_match.group(1).strip() if desc_match else ""
-            # Derive project and filename from path
             result["project"] = entry
             result["filename"] = fname
             return result
@@ -395,7 +375,6 @@ def update_task(task_id: int, updates: dict) -> dict | None:
     old_project = task.get("project", "default")
     old_fname = task.get("filename", f"{task_id:03d}_{task_id}.md")
 
-    # Merge updates (only known fields)
     known_fields = {"title", "status", "priority", "due_date", "tags", "description", "project"}
     for key, value in updates.items():
         if key == "project":
@@ -440,8 +419,6 @@ def update_task(task_id: int, updates: dict) -> dict | None:
     }
     content = f"---\n{format_frontmatter(fm)}\n---\n\n{body}"
 
-    # Write under the (possibly new) project and title, then remove the old
-    # file if the task moved or was renamed.
     new_fname = _filename_from_title(task_id, task["title"])
     _ensure_project_dir(project)
     new_path = os.path.join(config.TASKS_DIR, project, new_fname)
@@ -475,7 +452,6 @@ def delete_task(task_id: int) -> bool:
             try:
                 os.remove(path)
             except OSError as exc:
-                # Vanished or unremovable (concurrent delete) — keep scanning.
                 config.logger.warning("could not remove task file %s (%s)", path, exc)
                 continue
             return True
@@ -483,7 +459,6 @@ def delete_task(task_id: int) -> bool:
 
 
 def list_tasks(project: str | None = None, status: str | None = None) -> list[dict]:
-    """List all tasks, optionally filtered by project and/or status."""
     tasks: list[dict] = []
     scan_dirs: list[str] = []
 
@@ -516,7 +491,6 @@ def list_tasks(project: str | None = None, status: str | None = None) -> list[di
             task["project"] = proj
             task["filename"] = fname
 
-            # Apply filters
             if status and task.get("status") != status:
                 continue
             tasks.append(task)

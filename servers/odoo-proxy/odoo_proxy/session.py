@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Odoo session management — login, cookie persistence, and RPC calls."""
+"""Odoo session management — login, cookie persistence, and RPC calls.
+
+Upstream request/response captures: specs/odoo/.
+"""
 
 from __future__ import annotations
 
@@ -34,7 +37,6 @@ class OdooSession:
     # ------------------------------------------------------------------
 
     def _is_expired(self) -> bool:
-        """Check if session has timed out."""
         if not self._cookie:
             return True
         return (time.monotonic() - self._last_login) > SESSION_TIMEOUT
@@ -45,7 +47,6 @@ class OdooSession:
             self._login()
 
     def _reauthenticate(self) -> None:
-        """Force re-authentication."""
         self._cookie = None
         self._login()
 
@@ -54,8 +55,6 @@ class OdooSession:
     # ------------------------------------------------------------------
 
     def _login(self) -> None:
-        """Perform the two-step Odoo login flow."""
-        # Step 1: GET /web/login to get CSRF token
         conn = self._connection()
         try:
             conn.request("GET", f"{self.base_path}/web/login")
@@ -78,11 +77,11 @@ class OdooSession:
 
         csrf_token = token_match.group(1)
 
-        # Extract initial session cookie from step 1 response
         initial_cookie = _extract_session_cookie(resp)
 
-        # Step 2: POST /web/login with credentials (form body must be URL-encoded
-        # so special characters in user/password/csrf don't corrupt the fields)
+        # The login POST must carry the cookie step 1 set, and the body must be
+        # URL-encoded so special characters in user/password/csrf cannot
+        # corrupt the fields.
         conn = self._connection()
         post_body = urlencode(
             {
@@ -119,7 +118,6 @@ class OdooSession:
     # ------------------------------------------------------------------
 
     def _connection(self) -> http.client.HTTPSConnection | http.client.HTTPConnection:
-        """Create an HTTP connection to the Odoo instance."""
         if self.scheme == "https":
             return http.client.HTTPSConnection(self.host, self.port, timeout=30)
         return http.client.HTTPConnection(self.host, self.port, timeout=30)
@@ -248,12 +246,9 @@ class OdooSession:
     ) -> dict:
         """Post a note message to a thread via Odoo's /mail/message/post route.
 
-        This is the route Odoo's own web client uses (captured live in
-        specs/odoo/05-post-message.http). The generic /web/dataset/call_kw route
-        cannot target a record for ``message_post`` — it invokes the method on
-        an empty recordset, and ``body`` is message_post's first positional
-        parameter, so passing the thread id in ``args`` collides with the
-        ``body`` kwarg.
+        Not call_kw: that route invokes ``message_post`` on an empty recordset,
+        and ``body`` is its first positional parameter, so the thread id in
+        ``args`` collides with the body kwarg.
         """
         payload = {
             "jsonrpc": "2.0",

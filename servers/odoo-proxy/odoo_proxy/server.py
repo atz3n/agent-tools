@@ -27,7 +27,6 @@ from .whitelist import is_allowed_endpoint
 
 
 def _log(method: str, path: str, status: int, client_ip: str = "") -> None:
-    """Log an endpoint call."""
     msg = f"{method} {path} {status}"
     if client_ip:
         msg = f"{msg} from {client_ip}"
@@ -53,7 +52,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     """Handle requests to the Odoo proxy endpoints."""
 
     def _send_json(self, status: int, data: dict | list) -> None:
-        """Send a JSON response."""
         body = json.dumps(data, indent=2, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

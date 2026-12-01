@@ -100,11 +100,9 @@ function renderCounts() {
 function setView(view) {
   currentView = view;
   currentProject = null;
-  // Clear project dropdown when view is selected
   const projectSel = document.getElementById('filter-project');
   projectSel.value = '';
   localStorage.setItem(FILTER_KEYS.project, '');
-  // Sync status dropdown with sidebar view
   const statusSel = document.getElementById('filter-status');
   const viewToStatus = { all: '', open: 'open', 'on-hold': 'on-hold', 'in-progress': 'in-progress', done: 'done', closed: 'closed' };
   statusSel.value = viewToStatus[view] || '';
@@ -130,11 +128,9 @@ function renderProjectSidebar() {
 function filterProject(project) {
   currentProject = currentProject === project ? null : project;
   currentView = 'all';
-  // Clear status dropdown when project is selected
   const statusSel = document.getElementById('filter-status');
   statusSel.value = '';
   localStorage.setItem(FILTER_KEYS.status, '');
-  // Sync project dropdown with sidebar selection
   const projectSel = document.getElementById('filter-project');
   projectSel.value = currentProject || '';
   localStorage.setItem(FILTER_KEYS.project, projectSel.value);
@@ -157,20 +153,19 @@ function syncSidebarFromDropdown() {
   const viewItems = document.querySelectorAll('.sidebar-item[data-view]');
   const projectItems = document.querySelectorAll('.sidebar-item[data-project]');
 
+  // The dropdown and the sidebar are two views of one filter: picking one
+  // clears the other.
   if (projectFilter) {
-    // Project dropdown selected — update state, highlight matching project, clear all views
     currentView = 'all';
     currentProject = projectFilter;
     projectItems.forEach(el => el.classList.toggle('active', el.dataset.project === projectFilter));
     viewItems.forEach(el => el.classList.remove('active'));
   } else if (statusFilter) {
-    // Status dropdown selected — update state, highlight matching view, clear all projects
     currentProject = null;
     currentView = statusFilter;
     projectItems.forEach(el => el.classList.remove('active'));
     viewItems.forEach(el => el.classList.toggle('active', el.dataset.view === statusFilter));
   } else {
-    // Nothing filtered — update state, highlight "All Tasks", clear all projects
     currentView = 'all';
     currentProject = null;
     projectItems.forEach(el => el.classList.remove('active'));
@@ -186,17 +181,14 @@ function getFilteredTasks() {
 
   let tasks = allTasks;
 
-  // View filter (sidebar)
   if (currentView !== 'all') {
     tasks = tasks.filter(t => t.status === currentView);
   }
 
-  // Project filter (sidebar)
   if (currentProject) {
     tasks = tasks.filter(t => t.project === currentProject);
   }
 
-  // Dropdown filters
   if (statusFilter) {
     tasks = tasks.filter(t => t.status === statusFilter);
   }
@@ -204,7 +196,6 @@ function getFilteredTasks() {
     tasks = tasks.filter(t => t.project === projectFilter);
   }
 
-  // Search
   if (search) {
     tasks = tasks.filter(t =>
       (t.title || '').toLowerCase().includes(search) ||
@@ -215,7 +206,6 @@ function getFilteredTasks() {
     );
   }
 
-  // Due date filter
   const dueFilter = document.getElementById('filter-due').value;
   if (dueFilter) {
     tasks = tasks.filter(t => dueCategory(t.due_date) === dueFilter);
@@ -232,7 +222,6 @@ function renderTasks() {
   const container = document.getElementById('task-list');
   const tasks = getFilteredTasks();
 
-  // Update shown count
   document.getElementById('task-count').textContent = `${tasks.length} / ${allTasks.length} tasks`;
 
   if (tasks.length === 0) {
@@ -363,7 +352,6 @@ async function createProject() {
       toast('Project created');
       closeCreateProjectModal();
       await loadData();
-      // Select the newly created project in the create modal
       const sel = document.getElementById('create-project');
       const opt = Array.from(sel.options).find(o => o.value === name);
       if (opt) sel.value = name;
@@ -417,18 +405,14 @@ function renderMarkdown(text) {
     return `<pre><code>${code.trim()}</code></pre>`;
   });
 
-  // Inline code
   html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
 
-  // Headings
   html = html.replace(/^### (.+)$/gm, '<h3>$1</h3>');
   html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
   html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
 
-  // Horizontal rules
   html = html.replace(/^---$/gm, '<hr>');
 
-  // Bold + italic
   html = html.replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>');
   html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
   html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
@@ -442,17 +426,14 @@ function renderMarkdown(text) {
     return `<a href="${escapeAttr(url)}" target="_blank" rel="noopener">${text}</a>`;
   });
 
-  // Blockquotes
   html = html.replace(/^\> (.+)$/gm, '<blockquote>$1</blockquote>');
 
-  // Unordered lists
   html = html.replace(/^- (.+)$/gm, '<li>$1</li>');
   html = html.replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul>$1</ul>');
 
   // Paragraphs — wrap remaining lines that aren't already wrapped
   html = html.replace(/^(?!<[huplbho]|<\/)(.+)$/gm, '<p>$1</p>');
 
-  // Clean up extra newlines
   html = html.replace(/\n{2,}/g, '');
 
   return html;

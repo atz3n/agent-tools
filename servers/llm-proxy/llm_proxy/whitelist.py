@@ -116,12 +116,11 @@ def resolve_route(path: str) -> tuple[str, Route, str] | None:
 
 
 def is_allowed(route: Route, method: str, path: str) -> bool:
-    """Check if (method, path) matches the route's whitelist."""
     return any(m == method and p.match(path) for m, p in route.allowed)
 
 
 def path_allowed_any_method(route: Route, path: str) -> bool:
-    """Check if the path is whitelisted for some other method (for 405s)."""
+    """True when the path is whitelisted under some other method (405, not 404)."""
     return any(p.match(path) for _, p in route.allowed)
 
 

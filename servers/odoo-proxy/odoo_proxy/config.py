@@ -16,7 +16,7 @@ PORT = int(os.environ.get("PROXY_PORT") or "8087")
 # running the server directly on a host.
 BIND_HOST = os.environ.get("BIND_HOST", "0.0.0.0")
 
-# Session timeout in seconds (default 45 min). Refreshed on 403/redirect.
+# Session timeout, in seconds. Refreshed on 403/redirect.
 # ``or`` guards the set-but-empty case (ODOO_SESSION_TIMEOUT= must not kill startup).
 SESSION_TIMEOUT = int(os.environ.get("ODOO_SESSION_TIMEOUT") or "2700")
 

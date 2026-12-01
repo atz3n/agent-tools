@@ -129,7 +129,7 @@ class TestConfiguration(unittest.TestCase):
             self.addCleanup(lambda: importlib.reload(config))
 
     def test_empty_session_timeout_falls_back_to_default(self) -> None:
-        """6.9 — ODOO_SESSION_TIMEOUT set-but-empty must default to 2700, not kill import."""
+        """ODOO_SESSION_TIMEOUT set-but-empty must default to 2700, not kill import."""
         with patch.dict(os.environ, {'ODOO_SESSION_TIMEOUT': ''}):
             import importlib
             importlib.reload(config)
@@ -828,9 +828,8 @@ class TestRpcWrappers(unittest.TestCase):
         self._reauth.assert_called_once()
 
     def test_post_message_payload(self) -> None:
-        """post_message posts via /mail/message/post (review 2.2 — the old
-        call_kw + message_post shape passed the thread id into body's
-        positional slot and could not work on a real instance)."""
+        """Notes go through /mail/message/post: call_kw cannot record-target
+        message_post, whose first positional parameter is the body."""
         self._call.return_value = {'id': 9}
         self.sess.post_message(3807, '<p>hi</p>')
         path, body, _ = self._call.call_args[0]
@@ -1146,7 +1145,7 @@ class TestProxyRouting(unittest.TestCase):
 
 
 class TestUpstreamDecodeRobustness(unittest.TestCase):
-    """6.4 — a non-UTF-8 upstream body must surface as 502, never a crash."""
+    """A non-UTF-8 upstream body must surface as 502, never a crash."""
 
     def setUp(self) -> None:
         self.config: session.Config = {

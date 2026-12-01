@@ -505,7 +505,7 @@ class TestProxyForwarding(unittest.TestCase):
         self.assertEqual(self._parse_response(self._output(handler))[0], 200)
         self.conn.request.assert_called_once()
 
-    # --- review 2.5 / 15: strict + dialect-complete model gate ----------------
+    # --- strict + dialect-complete model gate ----------------------------------------
 
     def test_missing_model_rejected_when_allowlist_set(self) -> None:
         """With ALLOWED_MODELS configured a body without a parsable model
@@ -552,7 +552,7 @@ class TestProxyForwarding(unittest.TestCase):
         self.assertEqual(self._parse_response(self._output(handler))[0], 200)
 
     def test_error_body_shape_is_flat_error(self) -> None:
-        """Review 9 — uniform {"error": "..."} body across all four servers."""
+        """Uniform {"error": "..."} body across all the proxy servers."""
         handler = self._make_handler("/nope/v1/chat/completions", body=b"{}")
         handler._proxy("POST")
         _, _, out = self._parse_response(self._output(handler))
@@ -672,7 +672,7 @@ class TestProxyForwarding(unittest.TestCase):
         self.assertIn(b"upstream request failed", body)
 
     def test_upstream_failure_logs_exactly_once(self) -> None:
-        """7.2 — the 502 path must not double-log; the exception stays visible."""
+        """The 502 path must not double-log; the exception stays visible."""
         self.conn.request.side_effect = ConnectionRefusedError("connection refused")
         capture = _LogCapture()
         config.logger.addHandler(capture)
@@ -736,7 +736,7 @@ class TestProxyForwarding(unittest.TestCase):
         self.assertIn("client-abort", lines[0])
 
     def test_midstream_upstream_failure_logs_exactly_once(self) -> None:
-        """7.2 — after the headers went out only the detail line remains."""
+        """After the headers went out only the detail line remains."""
         self.resp.getheader.return_value = "text/event-stream"
         self.resp.read.side_effect = OSError("stream reset")
         capture = _LogCapture()

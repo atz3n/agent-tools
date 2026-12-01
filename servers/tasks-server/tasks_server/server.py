@@ -43,7 +43,6 @@ from .whitelist import is_allowed_endpoint
 
 
 def _log(method: str, path: str, status: int, client_ip: str = "") -> None:
-    """Log an endpoint call."""
     msg = f"{method} {path} {status}"
     if client_ip:
         msg = f"{msg} from {client_ip}"
@@ -103,7 +102,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     """Handle requests to the tasks server endpoints."""
 
     def _send_json(self, status: int, data: dict | list) -> None:
-        """Send a JSON response."""
         body = json.dumps(data, indent=2, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -422,7 +420,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     case _ if path.startswith(("/css/", "/js/")):
                         self._handle_static()
                     case _:
-                        # Could be /tasks/{id}
                         m = _TASK_ID_RE.match(path)
                         if m:
                             self._handle_task_get(int(m.group(1)))
@@ -479,11 +476,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-# ---------------------------------------------------------------------------
-# Compiled regex for /tasks/{id} matching
-# ---------------------------------------------------------------------------
-
 _TASK_ID_RE = re.compile(r"^/tasks/(\d+)$")
+
 
 # ---------------------------------------------------------------------------
 # Main

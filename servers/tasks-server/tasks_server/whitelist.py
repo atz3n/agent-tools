@@ -21,6 +21,5 @@ ALLOWED_PATHS: list[PathPattern] = [
 
 
 def is_allowed_endpoint(path: str) -> bool:
-    """Check if path matches an allowed endpoint."""
     clean_path = path.split("?")[0]
     return any(p.match(clean_path) for p in ALLOWED_PATHS)
