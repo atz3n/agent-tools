@@ -61,6 +61,7 @@ in [AGENTS.md](AGENTS.md), "Architecture".
 
 | Feature | Skills |
 |---------|--------|
+| feature | `feature-spec`, `feature-design`, `feature-implement`, `feature-qa` |
 | git | `commit`, `commit-staged` |
 | github-proxy | `github-create-pull-request`, `github-review-pull-request`, `github-manage-issues` |
 | odoo-proxy | `odoo-get-task-data`, `odoo-get-task-messages`, `odoo-post-task-message` |

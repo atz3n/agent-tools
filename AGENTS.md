@@ -117,6 +117,11 @@ agent-tools/
 │   │   ├── pyproject.toml     # Python project config
 │   │   └── README.md          # Server-specific docs
 ├── skills/                    # Agent skill markdown files (shared)
+│   ├── feature/               # Feature workflow (spec → design → implement → qa), repo-agnostic
+│   │   ├── feature-spec/      # SKILL.md + template.md — interview → features/{slug}.md
+│   │   ├── feature-design/    # SKILL.md — Tech Design into the spec
+│   │   ├── feature-implement/ # SKILL.md — code + tests + docs in lockstep
+│   │   └── feature-qa/        # SKILL.md + qa-template.md — AC test + security audit
 │   ├── git/                   # Git-related skills
 │   │   ├── commit/            # Conventional commit workflow
 │   │   └── commit-staged/     # Commit only already-staged changes
@@ -330,6 +335,14 @@ skills straight from a checkout instead of copying, symlink the whole feature
 folder: `ln -s "$(git rev-parse --show-toplevel)/skills/<feature>"
 ~/.pi/agent/skills/<feature>`. Agents discover installed skills automatically;
 verify with `ls ~/.pi/agent/skills/<feature>/<name>/SKILL.md`.
+
+The `feature/*` skills are a stripped-down `project/*` chain for adding
+features to an existing codebase — any codebase, this repo included: they
+discover conventions from the project's own docs and sibling components rather
+than assuming them. No PLAN.md, no roadmap, no refine/help/doctor skills: one
+spec file per feature at `features/<slug>.md` carries the spec, Tech Design,
+Implementation Notes and QA runs, and its Status line (`Specified → Designed →
+Built → Approved`) routes between the four skills.
 
 ---
 
