@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import http.client
@@ -67,6 +68,8 @@ class TestWhitelist(unittest.TestCase):
             "GET /mail/list?folderId=f1&limit=5": "messages.list",
             "GET /mail/search?subject=hi": "messages.search",
             "GET /mail/1234567890": "message.get",
+            "GET /mail/1234567890/attachments/1": "message.attachment",
+            "GET /mail/42/attachments/1.2": "message.attachment",
             "POST /mail/send": "message.send",
             "POST /mail/draft": "message.draft",
             "POST /mail/move": "messages.move",
@@ -104,6 +107,14 @@ class TestWhitelist(unittest.TestCase):
     def test_unknown_paths_never_match(self) -> None:
         paths = ("/", "/mail", "/mail/forward/xyz", "/admin", "/addon/poll", "/mail/list/extra")
         paths += ("/folders/acc1/News",)  # raw '/' in a folder id is not routable
+        paths += (
+            "/mail/123/attachments",
+            "/mail/123/attachments/abc",  # part names are dotted digits
+            "/mail/123/attachments/1.",
+            "/mail/123/attachments/.1",
+            "/mail/123/attachments/1/extra",
+            "/mail/abc/attachments/1",  # message ids stay numeric
+        )
         for path in paths:
             self.assertIsNone(whitelist.match_endpoint("GET", path), path)
         # mark-read is a literal POST route, not a folder id
@@ -118,6 +129,9 @@ class TestWhitelist(unittest.TestCase):
         self.assertTrue(whitelist.path_known_any_method("/folders/f1"))
         # A raw '/' in a folder id is not routable — it must be percent-encoded.
         self.assertFalse(whitelist.path_known_any_method("/folders/acc1/News"))
+        # The attachment download route exists (GET) — other methods there are 405.
+        self.assertIsNone(whitelist.match_endpoint("POST", "/mail/123/attachments/1"))
+        self.assertTrue(whitelist.path_known_any_method("/mail/123/attachments/1"))
 
     def test_head_mirrors_get(self) -> None:
         matched = whitelist.match_endpoint("HEAD", "/accounts")
@@ -127,6 +141,11 @@ class TestWhitelist(unittest.TestCase):
         matched = whitelist.match_endpoint("GET", "/mail/12345")
         assert matched is not None
         self.assertEqual(matched[1]["message_id"], "12345")
+
+    def test_attachment_route_params(self) -> None:
+        matched = whitelist.match_endpoint("GET", "/mail/12345/attachments/1.2")
+        assert matched is not None
+        self.assertEqual(matched[1], {"message_id": "12345", "part_name": "1.2"})
 
     def test_static_mail_routes_are_not_shadowed_by_message_id(self) -> None:
         matched = whitelist.match_endpoint("GET", "/mail/send")
@@ -209,6 +228,81 @@ class TestBodyValidation(unittest.TestCase):
         )
         self.assertIsNone(params)
         self.assertIn("identityId must be a string", error)
+
+    SEND = b'{"to": ["a@b.c"], "subject": "s", "body": "x"'
+
+    def test_send_with_attachments(self) -> None:
+        params, error = whitelist.validate_mail_body(
+            self.SEND + b', "attachments": [{"name": "note.txt", "contentType": "text/plain", "data": "aGVsbG8="}]}'
+        )
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(
+            params["attachments"],
+            [{"name": "note.txt", "contentType": "text/plain", "data": "aGVsbG8="}],
+        )
+
+    def test_send_attachments_without_content_type(self) -> None:
+        params, error = whitelist.validate_mail_body(self.SEND + b', "attachments": [{"name": "n", "data": "YQ=="}]}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params["attachments"], [{"name": "n", "data": "YQ=="}])
+
+    def test_send_attachments_line_wrapped_base64_is_stripped_before_dispatch(self) -> None:
+        # `base64 <file` wraps at 76 columns; the add-on's atob must not see newlines.
+        params, error = whitelist.validate_mail_body(
+            self.SEND + b', "attachments": [{"name": "n", "data": "YQ==\\n"}]}'
+        )
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertEqual(params["attachments"][0]["data"], "YQ==")
+
+    def test_send_empty_attachments_is_identical_to_absent(self) -> None:
+        params, error = whitelist.validate_mail_body(self.SEND + b', "attachments": []}')
+        self.assertEqual(error, "")
+        assert params is not None
+        self.assertNotIn("attachments", params)
+
+    def test_attachment_validation_errors(self) -> None:
+        for attachments, fragment in [
+            (b'{}', "attachments must be an array"),
+            (b'"x"', "attachments must be an array"),
+            (b'["x"]', "attachments[0] must be an object"),
+            (b'[{}]', "attachments[0] name is required"),
+            (b'[{"name": "  ", "data": "YQ=="}]', "attachments[0] name is required"),
+            (b'[{"name": "n"}]', "attachments[0] data is required"),
+            (b'[{"name": "n", "data": "  "}]', "attachments[0] data is required"),
+            (b'[{"name": "n", "data": "YQ==", "size": 1}]', "unsupported field: size"),
+            (b'[{"name": "n", "data": "not base64!"}]', "attachments[0] ('n') data is not valid base64"),
+            (b'[{"name": "n", "data": "YQ==", "contentType": ""}]', "contentType must be a non-empty string"),
+            (b'[{"name": "a", "data": "YQ=="}, {"name": "b", "data": "!!!"}]', "attachments[1] ('b')"),
+            # name/contentType reach the MIME headers of mail sent as the user —
+            # control characters there are header injection
+            (b'[{"name": "a\\r\\nX-Injected: y.bin", "data": "YQ=="}]', "attachments[0] name must be at most"),
+            (b'[{"name": "nul\\u0000name.bin", "data": "YQ=="}]', "attachments[0] name must be at most"),
+            (b'[{"name": "' + b"x" * 300 + b'", "data": "YQ=="}]', "attachments[0] name must be at most"),
+            (
+                b'[{"name": "n", "data": "YQ==", "contentType": "text/plain\\r\\nX-Evil: 1"}]',
+                "attachments[0] contentType must be at most",
+            ),
+        ]:
+            params, error = whitelist.validate_mail_body(self.SEND + b', "attachments": ' + attachments + b"}")
+            self.assertIsNone(params, attachments)
+            self.assertIn(fragment, error, f"{attachments}: {error}")
+
+    def test_attachment_cap_refuses_the_attachment_that_crosses_the_line(self) -> None:
+        blob = base64.b64encode(b"x" * 64).decode()
+        att = b'{"name": "a.bin", "data": "' + blob.encode() + b'"}'
+        one = b"[" + att + b"]"
+        two = b"[" + att + b", " + att.replace(b"a.bin", b"b.bin") + b"]"
+        with patch.object(config, "ATTACHMENT_MAX_BYTES", 100):
+            params, error = whitelist.validate_mail_body(self.SEND + b', "attachments": ' + one + b"}")
+            self.assertEqual(error, "")  # one below the cap alone still passes
+            assert params is not None
+            params, error = whitelist.validate_mail_body(self.SEND + b', "attachments": ' + two + b"}")
+            self.assertIsNone(params)
+            self.assertIn("attachments[1] ('b.bin')", error)  # names the culprit, not just the total
+            self.assertIn("ATTACHMENT_MAX_BYTES", error)
 
     def test_update_keys(self) -> None:
         params, error = whitelist.validate_update_body(b'{"read": true, "starred": false}')
@@ -375,20 +469,27 @@ class TestBodyValidation(unittest.TestCase):
 
 class TestConfig(unittest.TestCase):
     def test_defaults(self) -> None:
-        env = {"PROXY_PORT": "", "COMMAND_TIMEOUT": "", "ALLOWED_SENDERS": ""}
+        env = {"PROXY_PORT": "", "COMMAND_TIMEOUT": "", "ALLOWED_SENDERS": "", "ATTACHMENT_MAX_BYTES": ""}
         with patch.dict(os.environ, env, clear=False):
             module = importlib.reload(config)
         self.assertEqual(module.PORT, 8090)
         self.assertEqual(module.COMMAND_TIMEOUT, 75)
         self.assertEqual(module.ALLOWED_SENDERS, frozenset())
+        self.assertEqual(module.ATTACHMENT_MAX_BYTES, 26214400)
 
     def test_env_overrides(self) -> None:
-        env = {"PROXY_PORT": "9999", "COMMAND_TIMEOUT": "5", "ALLOWED_SENDERS": "a@b.c, d@e.f"}
+        env = {
+            "PROXY_PORT": "9999",
+            "COMMAND_TIMEOUT": "5",
+            "ALLOWED_SENDERS": "a@b.c, d@e.f",
+            "ATTACHMENT_MAX_BYTES": "1024",
+        }
         with patch.dict(os.environ, env):
             module = importlib.reload(config)
         self.assertEqual(module.PORT, 9999)
         self.assertEqual(module.COMMAND_TIMEOUT, 5)
         self.assertEqual(module.ALLOWED_SENDERS, frozenset({"a@b.c", "d@e.f"}))
+        self.assertEqual(module.ATTACHMENT_MAX_BYTES, 1024)
 
     def test_validate_requires_all_secrets(self) -> None:
         for name in ("THUNDERBIRD_PROXY_TOKEN", "THUNDERBIRD_ADDON_TOKEN", "THUNDERBIRD_ADDON_SECRET"):
@@ -560,10 +661,16 @@ class TestHTTPServer(unittest.TestCase):
     def _raw_body(
         self, method: str, path: str, headers: dict[str, str] | None = None
     ) -> tuple[int, dict[str, str], str]:
+        status, resp_headers, data = self._raw_bytes(method, path, headers)
+        return status, resp_headers, data.decode()
+
+    def _raw_bytes(
+        self, method: str, path: str, headers: dict[str, str] | None = None
+    ) -> tuple[int, dict[str, str], bytes]:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         conn.request(method, path, headers=headers or {})
         resp = conn.getresponse()
-        return resp.status, dict(resp.headers), resp.read().decode()
+        return resp.status, dict(resp.headers), resp.read()
 
     def _start_addon(self, responder: Any = None) -> _FakeAddon:
         self.addon = _FakeAddon(self.port, responder)
@@ -870,6 +977,181 @@ class TestHTTPServer(unittest.TestCase):
         command = self._wait_for_command()
         self.assertEqual(command["command"], "messages.trash")
         self.assertEqual(command["params"], {"ids": ["7", "8"]})
+
+    # -- attachments ----------------------------------------------------------
+
+    _AUTH = {"Authorization": f"Bearer {TEST_TOKEN}"}
+
+    def test_attachment_download_is_raw_bytes(self) -> None:
+        payload = bytes(range(256)) * 4
+        b64 = base64.b64encode(payload).decode()
+        self._start_addon(lambda c: {"ok": True, "data": {"data": b64, "contentType": "application/pdf"}})
+        status, headers, data = self._raw_bytes("GET", "/mail/7/attachments/1.2", self._AUTH)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/pdf")
+        self.assertEqual(data, payload)  # byte-for-byte, not JSON base64
+        command = self._wait_for_command()
+        self.assertEqual(command["command"], "message.attachment")
+        self.assertEqual(
+            command["params"],
+            {"message_id": "7", "part_name": "1.2", "maxBytes": config.ATTACHMENT_MAX_BYTES},
+        )
+
+    def test_attachment_download_head_dispatches_without_body(self) -> None:
+        b64 = base64.b64encode(b"attachment bytes").decode()
+        self._start_addon(lambda c: {"ok": True, "data": {"data": b64}})
+        status, headers, data = self._raw_bytes("HEAD", "/mail/7/attachments/1", self._AUTH)
+        self.assertEqual(status, 200)
+        self.assertEqual(data, b"")
+        self.assertEqual(headers.get("Content-Length"), str(len(b"attachment bytes")))
+        command = self._wait_for_command()  # HEAD mirrors GET — the command ran
+        self.assertEqual(command["command"], "message.attachment")
+
+    def test_attachment_download_octet_stream_without_content_type(self) -> None:
+        b64 = base64.b64encode(b"x").decode()
+        self._start_addon(lambda c: {"ok": True, "data": {"data": b64}})
+        status, headers, _ = self._raw_bytes("GET", "/mail/7/attachments/1", self._AUTH)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
+
+    def test_attachment_download_without_token_401_and_no_dispatch(self) -> None:
+        addon = self._start_addon()
+        status, _, _ = self._raw_bytes("GET", "/mail/7/attachments/1", {})
+        self.assertEqual(status, 401)
+        status, _, _ = self._raw_bytes("GET", "/mail/7/attachments/1", {"Authorization": "Bearer wrong"})
+        self.assertEqual(status, 401)
+        self.assertEqual(addon.seen, [])  # the gate runs before any dispatch
+
+    def test_attachment_download_addon_error_names_the_cap(self) -> None:
+        # AC-9: the size of a stored attachment is only knowable add-on-side,
+        # so the cap failure is the uniform 502 carrying its message.
+        self._start_addon(
+            lambda c: {
+                "ok": False,
+                "error": "attachment 'big.zip' is 40000000 bytes, over the 26214400-byte ATTACHMENT_MAX_BYTES cap",
+            }
+        )
+        status, headers, data = self._raw_bytes("GET", "/mail/7/attachments/1", self._AUTH)
+        self.assertEqual(status, 502)
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertIn("ATTACHMENT_MAX_BYTES", json.loads(data)["error"])
+
+    def test_attachment_download_malformed_result_is_502(self) -> None:
+        self._start_addon(lambda c: {"ok": True, "data": {"nothing": True}})
+        status, _, data = self._raw_bytes("GET", "/mail/7/attachments/1", self._AUTH)
+        self.assertEqual(status, 502)
+        self.assertIn("no attachment data", json.loads(data)["error"])
+
+    def test_attachment_download_reflects_only_a_header_safe_content_type(self) -> None:
+        # The bridge's contentType is the only value written verbatim into the
+        # agent's response headers — CRLF there would inject a whole response.
+        payload = b"real body"
+        b64 = base64.b64encode(payload).decode()
+        self._start_addon(
+            lambda c: {"ok": True, "data": {"data": b64, "contentType": "text/plain\r\nX-Injected: 1\r\n\r\nINJECTED"}}
+        )
+        status, headers, data = self._raw_bytes("GET", "/mail/7/attachments/1", self._AUTH)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Content-Type"], "application/octet-stream")
+        self.assertNotIn("X-Injected", headers)
+        self.assertEqual(data, payload)  # exactly one header block — nothing injected ahead of the body
+
+    def test_attachment_download_refuses_an_oversized_result_proxy_side(self) -> None:
+        # The add-on checks the manifest size; the proxy re-checks its own cap
+        # on the decoded bytes, so "bounded by ATTACHMENT_MAX_BYTES" holds even
+        # against an add-on that does not cooperate.
+        b64 = base64.b64encode(b"x" * 2048).decode()
+        self._start_addon(lambda c: {"ok": True, "data": {"data": b64}})
+        with patch.object(config, "ATTACHMENT_MAX_BYTES", 1024):
+            status, _, data = self._raw_bytes("GET", "/mail/7/attachments/1", self._AUTH)
+        self.assertEqual(status, 502)
+        assert data is not None
+        self.assertIn("ATTACHMENT_MAX_BYTES", json.loads(data)["error"])
+
+    def test_attachment_send_over_cap_refused_before_dispatch(self) -> None:
+        addon = self._start_addon(lambda c: {"ok": True, "data": {"sent": True}})
+        blob = base64.b64encode(b"x" * 2048).decode()
+        att = {"name": "a.bin", "data": blob}
+        body = {"to": ["a@b.c"], "subject": "s", "body": "x"}
+        with patch.object(config, "ATTACHMENT_MAX_BYTES", 3000):
+            status, resp = self._request("POST", "/mail/send", {**body, "attachments": [att, {**att, "name": "b.bin"}]})
+            self.assertEqual(status, 400)
+            assert resp is not None
+            self.assertIn("b.bin", resp["error"])
+            self.assertEqual(addon.seen, [])  # nothing entered the queue
+            status, _ = self._request("POST", "/mail/send", {**body, "attachments": [att]})
+            self.assertEqual(status, 200)  # one below the cap alone still passes
+        command = self._wait_for_command()
+        self.assertEqual(command["params"]["attachments"], [{"name": "a.bin", "data": blob}])
+
+    def test_attachment_download_serves_every_concurrent_client_byte_identical(self) -> None:
+        payload = bytes(range(256)) * 8
+        b64 = base64.b64encode(payload).decode()
+        self._start_addon(lambda c: {"ok": True, "data": {"data": b64, "contentType": "application/pdf"}})
+        results: list[tuple[int, str, bytes]] = []
+        lock = threading.Lock()
+
+        def download() -> None:
+            status, headers, data = self._raw_bytes("GET", "/mail/7/attachments/1.2", self._AUTH)
+            with lock:
+                results.append((status, headers.get("Content-Type", ""), data))
+
+        threads = [threading.Thread(target=download) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(15)
+        self.assertEqual(results, [(200, "application/pdf", payload)] * 8)
+
+    def test_attachment_download_head_mirrors_an_error_status_without_body(self) -> None:
+        self._start_addon(lambda c: {"ok": False, "error": "attachment not found: part 9 of message 7"})
+        status, headers, data = self._raw_bytes("HEAD", "/mail/7/attachments/9", self._AUTH)
+        self.assertEqual(status, 502)
+        self.assertEqual(data, b"")
+        self.assertEqual(headers["Content-Type"], "application/json")
+
+    def test_attachment_route_serves_only_get_and_head(self) -> None:
+        for method in ("POST", "PATCH", "DELETE"):
+            status, _ = self._request(method, "/mail/7/attachments/1.2")
+            self.assertEqual(status, 405, method)
+
+    def test_attachment_route_refuses_encoded_dots_and_extra_segments(self) -> None:
+        for path in (
+            "/mail/7/attachments",  # the collection is not a route
+            "/mail/7/attachments/",  # a trailing slash is not a part name
+            "/mail/7/attachments/1%2e2",  # %2e never becomes a separator or a dot here
+            "/mail/7/attachments/1%2E2",
+            "/mail/7/attachments/1%252e2",  # double encoding stays one opaque segment
+            "/mail/7/attachments/1.",
+            "/mail/7/attachments/1..2",
+            "/mail/7/attachments/1;2",
+            "/mail/7/attachments/-1",
+            "/mail/7/attachments/+1.2",
+            "/mail/7/attachments/1.2%20",  # a trailing space is not part of a part name
+            "/mail/7/attachments/1.2%2f3",  # an encoded slash never reaches the pattern as one
+            "/mail/7/attachments/1.2%00",
+            "/mail/7/attachments/../../etc/passwd",
+            "/mail/7/attachments/1.2/extra",
+            "/mail/7/attachments//1.2",
+            "/mail/7//attachments/1.2",
+            "/mail/7/ATTACHMENTS/1.2",  # the table is case-sensitive
+        ):
+            status, _ = self._request("GET", path)
+            self.assertEqual(status, 404, path)
+
+    def test_attachment_download_takes_its_params_from_the_path_only(self) -> None:
+        # The route declares no query parameters, so none are merged: a query
+        # cannot retarget a download at another message or part.
+        b64 = base64.b64encode(b"bytes").decode()
+        self._start_addon(lambda c: {"ok": True, "data": {"data": b64}})
+        status, _, _ = self._raw_bytes(
+            "GET", "/mail/7/attachments/1.2?message_id=999&part_name=9.9&maxBytes=1", self._AUTH
+        )
+        self.assertEqual(status, 200)
+        command = self._wait_for_command()
+        self.assertEqual(
+            command["params"], {"message_id": "7", "part_name": "1.2", "maxBytes": config.ATTACHMENT_MAX_BYTES}
+        )
 
     # -- logging ------------------------------------------------------------
 

@@ -6,6 +6,7 @@
   "folders.markRead",
   "folders.update",
   "identities.list",
+  "message.attachment",
   "message.delete",
   "message.draft",
   "message.get",

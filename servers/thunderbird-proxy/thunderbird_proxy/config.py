@@ -39,6 +39,12 @@ THUNDERBIRD_ADDON_SECRET = os.environ.get("THUNDERBIRD_ADDON_SECRET", "").strip(
 # learns why instead of seeing a bare proxy timeout.
 COMMAND_TIMEOUT = int(os.environ.get("COMMAND_TIMEOUT") or "75")
 
+# Total cap on attachment bytes per request: the decoded sum of a send/
+# draft's outgoing attachments, and the largest single attachment the add-on
+# may fetch for a download. Checked proxy-side where the size is knowable,
+# and passed to the add-on as `maxBytes` on download commands.
+ATTACHMENT_MAX_BYTES = int(os.environ.get("ATTACHMENT_MAX_BYTES") or "26214400")
+
 # Long-poll window the add-on's GET /addon/poll is held open for.
 ADDON_POLL_WAIT = 30
 

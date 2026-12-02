@@ -10,10 +10,12 @@ Agent requests block until their command comes back (or time out with 504).
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import http.server
 import json
+import re
 import signal
 import threading
 from typing import Any
@@ -64,6 +66,21 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self._cors_header()
         self._proof_header(data)
+        self.end_headers()
+        if body:
+            self.wfile.write(data)
+
+    def _respond_bytes(self, status: int, data: bytes, content_type: str, body: bool = True) -> None:
+        """The one non-JSON success path: raw attachment bytes on a download.
+
+        The gate, CORS and JSON-error plumbing stay shared with _respond;
+        only the success body bypasses JSON encoding.
+        """
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self._cors_header()
+        self._proof_header(b"")
         self.end_headers()
         if body:
             self.wfile.write(data)
@@ -195,11 +212,23 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 self._reject(400, error, method)
                 return
             params.update(folder_params)
+        elif endpoint.command == "message.attachment":
+            # The add-on cannot know the cap on its own — the proxy owns the
+            # number and hands it over per command.
+            params["maxBytes"] = config.ATTACHMENT_MAX_BYTES
 
         try:
             result = bridge.submit(endpoint.command, params)
         except BridgeError as exc:
             self._reject(exc.status, exc.message, method)
+            return
+        if endpoint.command == "message.attachment":
+            raw, content_type, error = _decode_attachment(result)
+            if raw is None:
+                self._reject(502, error, method)
+                return
+            self._respond_bytes(200, raw, content_type, body=body)
+            self._log_ok(method, 200, f"command={endpoint.command} bytes={len(raw)}")
             return
         self._respond(200, result, body=body)
         self._log_ok(method, 200, f"command={endpoint.command}")
@@ -307,6 +336,38 @@ def _blocked_recipients(params: dict[str, Any]) -> str:
         if recipient not in config.ALLOWED_SENDERS:
             return recipient
     return ""
+
+
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _decode_attachment(result: Any) -> tuple[bytes | None, str, str]:
+    """Decode the add-on's {data (base64), contentType} into raw bytes.
+
+    The cap is re-checked here on the decoded length: the add-on measures the
+    manifest size, but the number is the proxy's and its own memory is what an
+    uncooperative add-on would exhaust. A contentType carrying control
+    characters would be written verbatim into the agent's response headers —
+    this is the bridge's only path there — so it takes the fallback instead.
+
+    Returns (bytes, content_type, "") or (None, "", error) when the result
+    is not the shape the wire promises — reported as the uniform 502.
+    """
+    if isinstance(result, dict) and isinstance(result.get("data"), str):
+        try:
+            raw = base64.b64decode(result["data"], validate=True)
+        except ValueError:
+            return None, "", "add-on returned corrupt attachment data"
+        if len(raw) > config.ATTACHMENT_MAX_BYTES:
+            return None, "", (
+                f"attachment is {len(raw)} bytes, over the "
+                f"{config.ATTACHMENT_MAX_BYTES}-byte ATTACHMENT_MAX_BYTES cap"
+            )
+        content_type = result.get("contentType")
+        if not isinstance(content_type, str) or not content_type.strip() or _CONTROL_CHARS.search(content_type):
+            content_type = "application/octet-stream"
+        return raw, content_type, ""
+    return None, "", "add-on returned no attachment data"
 
 
 # ---------------------------------------------------------------------------

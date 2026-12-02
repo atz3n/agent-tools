@@ -153,7 +153,35 @@ const ProxyCommands = {
       const id = messageKey(params.message_id);
       const header = await browser.messages.get(id);
       const full = await browser.messages.getFull(id, { decodeContent: true });
-      return { header: slimMessage(header), parts: full.parts };
+      // The manifest is additive — a failing listAttachments (an uncached
+      // message, an odd folder) must not cost the caller the read they asked for.
+      let attachments = [];
+      try {
+        attachments = await browser.messages.listAttachments(id);
+      } catch {
+        attachments = [];
+      }
+      return {
+        header: slimMessage(header),
+        parts: full.parts,
+        attachments: attachments.map((a) => ({ name: a.name, size: a.size, contentType: a.contentType, partName: a.partName })),
+      };
+    },
+
+    async "message.attachment"(params) {
+      const id = messageKey(params.message_id);
+      const attachments = await browser.messages.listAttachments(id);
+      const entry = attachments.find((a) => a.partName === params.part_name);
+      if (!entry) throw new Error(`attachment not found: part ${params.part_name} of message ${id}`);
+      // The cap rides in the command params (the proxy owns the number); the
+      // manifest size is checked before fetching so oversized bytes never
+      // enter the queue and the failure needs no timeout to surface.
+      const cap = Number(params.maxBytes);
+      if (Number.isFinite(cap) && entry.size > cap) {
+        throw new Error(`attachment '${entry.name}' is ${entry.size} bytes, over the ${cap}-byte ATTACHMENT_MAX_BYTES cap`);
+      }
+      const file = await browser.messages.getAttachmentFile(id, params.part_name);
+      return { contentType: entry.contentType || "application/octet-stream", data: await fileToBase64(file) };
     },
 
     async "message.send"(params) {
@@ -252,9 +280,10 @@ const ProxyCommands = {
   },
 
   run(name, params) {
-    const handler = this.handlers[name];
-    if (!handler) throw new Error(`unknown command: ${name}`);
-    return handler(params);
+    // Own-property, not truthiness: `this.handlers[name]` also resolves
+    // inherited Object.prototype members (constructor, toString).
+    if (!Object.hasOwn(this.handlers, name)) throw new Error(`unknown command: ${name}`);
+    return this.handlers[name](params);
   },
 };
 
@@ -348,6 +377,8 @@ function buildOutgoing(params) {
     details.plainTextBody = params.plainTextBody ?? params.body;
     details.isPlainText = true;
   }
+  const attachments = buildAttachments(params);
+  if (attachments.length) details.attachments = attachments;
   return details;
 }
 
@@ -355,7 +386,35 @@ function buildComposeDetails(params) {
   const details = copyRecipients({ subject: params.subject, identityId: params.identityId }, params);
   // The runtime schema takes a plain string here, not the documented object.
   details.body = String(params.plainTextBody ?? params.body ?? "");
+  const attachments = buildAttachments(params);
+  if (attachments.length) details.attachments = attachments;
   return details;
+}
+
+// Outgoing attachments ride the wire as {name, contentType?, data (base64)};
+// upstream takes DOM File objects (compose.FileAttachment = {file, name}) on
+// both the NewMessageDetails and the ComposeDetails path — the data-URL shape
+// is gone on current builds.
+function buildAttachments(params) {
+  if (!params.attachments || !params.attachments.length) return [];
+  return params.attachments.map((a) => ({ file: base64ToFile(a.data, a.name, a.contentType), name: a.name }));
+}
+
+function base64ToFile(b64, name, contentType) {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new File([bytes], name, { type: contentType || "application/octet-stream" });
+}
+
+// Chunked so String.fromCharCode never gets more than 32 KiB of arguments.
+async function fileToBase64(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
 }
 
 // sendMessage/saveMessage resolve to { messages: [...], ... }, not a bare header.
