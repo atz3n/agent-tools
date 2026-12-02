@@ -157,8 +157,9 @@ re-fetch them after a Thunderbird restart.
 | DELETE | `/folders/{folderId}` | `folders.delete` | **only empty folders** — a folder that still holds messages, or whose sub-folders do, gets `502 folder is not empty` |
 | GET | `/mail/list` | `messages.list` | `?folderId=` or `?account=&folder=`; `?limit=` (≤200), `?offset=`; newest first |
 | GET | `/mail/search` | `messages.search` | at least one of `?subject=`, `?body=`, `?author=`, `?to=`, `?unread=`, `?account=`/folder scope; up to 500 results |
-| GET | `/mail/{id}` | `message.get` | header + body parts |
-| POST | `/mail/send` | `message.send` | `{"to":[...],"subject":...,"body":...,"cc"?,"bcc"?,"html"?,"identityId"?}` |
+| GET | `/mail/{id}` | `message.get` | header + body parts + attachment manifest (`attachments: [{name,size,contentType,partName}]`, `[]` when the message has none) |
+| GET | `/mail/{id}/attachments/{partName}` | `message.attachment` | download one attachment as **raw bytes** (`curl -o file`) — `partName` comes from the manifest; `Content-Type` is the attachment's own (`application/octet-stream` when it has none); unknown part or an attachment over `ATTACHMENT_MAX_BYTES` → `502` naming it |
+| POST | `/mail/send` | `message.send` | `{"to":[...],"subject":...,"body":...,"cc"?,"bcc"?,"html"?,"identityId"?,"attachments"?:[{"name":...,"data":"<base64>","contentType"?}]}` |
 | POST | `/mail/draft` | `message.draft` | same body, saved to the identity's Drafts |
 | POST | `/mail/move` | `messages.move` | `{"ids":[...],"to":"<folderId>"}` — batch move (≤500 ids), one Thunderbird call for the whole selection. Moved messages get **new ids** in the destination folder — re-list before reusing them |
 | POST | `/mail/mark` | `messages.mark` | `{"ids":[...],"read"?:bool,"starred"?:bool}` — batch read/star via Thunderbird's set-level folder operations (through the bundled `mailBulk` experiment API): one call per folder holding messages, never one per message. No folder needed: ids resolve session-wide, each carrying its own folder. If any id is unknown (ids are per-session), nothing is marked and the error names the id. Tags stay per-message |
@@ -174,7 +175,10 @@ path is `/Junk`, so `folder=Junk` finds nothing but `folder=Spam` and
 `folder=/Junk` both hit. Status codes: `400` invalid body
 (the error names the field), `401` bad token, `403` recipient outside
 `ALLOWED_SENDERS`, `404`/`405` whitelist, `502` the add-on reported a
-failure, `504` Thunderbird not connected or command timed out.
+failure, `504` Thunderbird not connected or command timed out. Methods the
+server does not implement at all (`PUT`, `TRACE`, and `OPTIONS` without a
+`moz-extension://` Origin) are refused by the HTTP layer itself with `501`,
+before the token gate and with no error body.
 
 ```bash
 TOKEN=$(cat secrets/thunderbird-proxy-token.txt)
@@ -184,9 +188,16 @@ curl -s -H "$AUTH" localhost:8090/status
 curl -s -H "$AUTH" localhost:8090/accounts
 curl -s -H "$AUTH" "localhost:8090/mail/list?account=account4&folder=Inbox&limit=5"
 curl -s -H "$AUTH" localhost:8090/mail/<messageId>
+
+# Attachments: the manifest above names each one's partName; the download
+# is the raw file, byte-for-byte (base64 -w0 turns a file into a send body)
+curl -s -H "$AUTH" localhost:8090/mail/<messageId>/attachments/1.2 -o invoice.pdf
 curl -s -H "$AUTH" -X POST localhost:8090/mail/send \
   -H "Content-Type: application/json" \
   -d '{"to":["someone@example.com"],"subject":"hi","body":"from the agent"}'
+curl -s -H "$AUTH" -X POST localhost:8090/mail/send \
+  -H "Content-Type: application/json" \
+  -d "{\"to\":[\"someone@example.com\"],\"subject\":\"report\",\"body\":\"attached\",\"attachments\":[{\"name\":\"report.pdf\",\"contentType\":\"application/pdf\",\"data\":\"$(base64 -w0 report.pdf)\"}]}"
 curl -s -H "$AUTH" -X PATCH localhost:8090/mail/<messageId> \
   -H "Content-Type: application/json" -d '{"read":true}'
 
@@ -224,6 +235,7 @@ curl -s -H "$AUTH" -X DELETE localhost:8090/folders/<folderId>
 | `THUNDERBIRD_ADDON_TOKEN` | — **required** | add-on-face secret (separate so a leak on one face cannot use the other) |
 | `THUNDERBIRD_ADDON_SECRET` | — **required** | HMAC key for signing add-on-face responses (`X-Proxy-Proof`) |
 | `COMMAND_TIMEOUT` | `75` | seconds an agent request waits for the add-on — must stay above the add-on's command deadline (options page, default 60 s, capped at 60 s so it cannot outrun this default): set lower and the proxy 504s first, and the add-on's late result then arrives for an id the bridge no longer knows (`/addon/result` answers 404). Sized for rate-limited IMAP providers, where a single move measured ~21 s |
+| `ATTACHMENT_MAX_BYTES` | `26214400` (25 MiB) | total attachment bytes per request: the decoded sum of a send/draft's `attachments` (checked before dispatch — the offending attachment is named in the `400`), and the largest single attachment a download may fetch (the size of a stored attachment is only knowable add-on-side, so that failure is the `502` naming the cap) |
 | `ALLOWED_SENDERS` | *(any)* | comma-separated recipient allowlist for send/draft |
 
 The three secrets live in `secrets/*.txt` (gitignored) and are loaded by
@@ -264,7 +276,8 @@ from the xpi it writes to `dist/`.
 - The compose file publishes on `127.0.0.1` only. Do not widen that without
   adding TLS or a tunnel.
 - Nothing is persisted: commands and results only live in the in-memory
-  queue; no message content touches disk.
+  queue; no message content touches disk. Attachment bytes ride that queue
+  whole (no streaming), bounded per request by `ATTACHMENT_MAX_BYTES`.
 - The add-on executes only the closed command set with checked parameters.
 - **Experiment API for bulk flags**: bulk read/star is the one operation that
   runs outside the permission-gated WebExtension APIs, in the `mailBulk`
@@ -300,6 +313,10 @@ from the xpi it writes to `dist/`.
   that a `504` does not mean the move failed — the server-side move often
   completes after the timeout. Re-list both folders before retrying rather than
   blind-retrying the move.
+- **A `504` on a send with attachments does not mean it failed.** A large
+  upload to a rate-limited provider can outlive the add-on's 60 s deadline and
+  `COMMAND_TIMEOUT` while the send still completes — re-check Sent/Drafts
+  before retrying, the same rule as timed-out moves.
 - One add-on instance: a second `hello` (e.g. Thunderbird on two machines
   against one proxy) replaces the first.
 - If Thunderbird goes down mid-command, the waiting request fails with the

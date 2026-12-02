@@ -8,8 +8,10 @@ import { createContext, runInContext } from "node:vm";
 
 const source = readFileSync(new URL("../commands.js", import.meta.url), "utf8");
 
+// commands.js runs in a browser page where atob/btoa/File are globals; a bare
+// vm context has only the ECMAScript builtins, so the host realm's are handed in.
 function load(stub) {
-  const context = createContext({ browser: stub });
+  const context = createContext({ browser: stub, atob, btoa, File });
   runInContext(source, context);
   return runInContext("ProxyCommands", context);
 }
@@ -33,6 +35,15 @@ test("the dispatcher handles exactly the proxy's closed command set", async () =
   const handlers = Object.keys(load({}).handlers).sort();
   const expected = JSON.parse(readFileSync(new URL("../../tests/command-set.json", import.meta.url), "utf8")).sort();
   assert.deepEqual(handlers, expected);
+});
+
+test("the dispatcher refuses inherited Object.prototype names as commands", async () => {
+  // The closed-set guarantee is own-property, not truthiness: `handlers[name]`
+  // also resolves inherited members, and `constructor`/`toString` were "accepted".
+  const commands = load({});
+  for (const name of ["constructor", "toString"]) {
+    await assert.rejects(async () => commands.run(name, {}), new RegExp(`unknown command: ${name}`));
+  }
 });
 
 test("account and identity ids are passed through verbatim (Thunderbird's are strings)", async () => {
@@ -110,6 +121,183 @@ test("message.draft omits empty cc/bcc arrays (saveMessage never sees cc: [])", 
   assert.deepEqual(saved.to, ["a@b.c"]);
   assert.equal("cc" in saved, false);
   assert.equal("bcc" in saved, false);
+});
+
+test("message.get adds the attachment manifest from listAttachments", async () => {
+  const commands = load({
+    messages: {
+      get: async () => ({ id: 7, subject: "s", folder: { id: "acc1/INBOX", name: "Inbox" } }),
+      getFull: async () => ({ parts: [{ partName: "1", contentType: "text/plain", body: "hi" }] }),
+      listAttachments: async () => [
+        // Upstream carries more (contentDisposition, headers, type) — the
+        // agent face is the four fields the download route needs.
+        { name: "report.pdf", size: 1234, contentType: "application/pdf", partName: "2", contentDisposition: "attachment" },
+      ],
+    },
+  });
+  const result = await commands.run("message.get", { message_id: "7" });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.attachments)), [
+    { name: "report.pdf", size: 1234, contentType: "application/pdf", partName: "2" },
+  ]);
+  assert.equal(result.header.id, 7); // pre-existing fields unchanged
+  assert.equal(result.parts[0].partName, "1");
+});
+
+test("message.get reports an empty attachments list for a message without any", async () => {
+  const commands = load({
+    messages: {
+      get: async () => ({ id: 7, folder: { id: "acc1/INBOX", name: "Inbox" } }),
+      getFull: async () => ({ parts: [] }),
+      listAttachments: async () => [],
+    },
+  });
+  const result = await commands.run("message.get", { message_id: "7" });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.attachments)), []);
+});
+
+test("message.get keeps header and parts when listAttachments throws", async () => {
+  // The manifest is additive — losing the whole read to a failing attachment
+  // listing would break the promise that pre-existing fields are unchanged.
+  const commands = load({
+    messages: {
+      get: async () => ({ id: 7, folder: { id: "acc1/INBOX", name: "Inbox" } }),
+      getFull: async () => ({ parts: [{ partName: "1", body: "hi" }] }),
+      listAttachments: async () => {
+        throw new Error("message is not cached");
+      },
+    },
+  });
+  const result = await commands.run("message.get", { message_id: "7" });
+  assert.equal(result.header.id, 7);
+  assert.equal(result.parts[0].partName, "1");
+  assert.deepEqual(JSON.parse(JSON.stringify(result.attachments)), []);
+});
+
+test("message.attachment returns base64 bytes with the manifest content type", async () => {
+  const original = new Uint8Array([0, 1, 253, 254, 255]);
+  const fetched = [];
+  const commands = load({
+    messages: {
+      listAttachments: async () => [{ name: "x.bin", size: 5, contentType: "application/octet-stream", partName: "1.2" }],
+      getAttachmentFile: async (id, partName) => {
+        fetched.push([id, partName]);
+        return new File([original], "x.bin", { type: "application/octet-stream" });
+      },
+    },
+  });
+  const result = await commands.run("message.attachment", { message_id: "7", part_name: "1.2", maxBytes: 1000 });
+  assert.deepEqual(fetched, [[7, "1.2"]]);
+  assert.equal(result.contentType, "application/octet-stream");
+  assert.deepEqual([...Buffer.from(result.data, "base64")], [...original]); // byte-exact over the wire
+});
+
+test("message.attachment refuses an unknown part naming it, without fetching", async () => {
+  let fetched = false;
+  const commands = load({
+    messages: {
+      listAttachments: async () => [{ name: "a", partName: "1" }],
+      getAttachmentFile: async () => { fetched = true; },
+    },
+  });
+  await assert.rejects(
+    () => commands.run("message.attachment", { message_id: "7", part_name: "9", maxBytes: 1000 }),
+    /attachment not found: part 9/,
+  );
+  assert.equal(fetched, false);
+});
+
+test("message.attachment refuses an over-cap attachment before fetching it", async () => {
+  let fetched = false;
+  const commands = load({
+    messages: {
+      listAttachments: async () => [{ name: "big.zip", size: 5000, contentType: "application/zip", partName: "1" }],
+      getAttachmentFile: async () => { fetched = true; },
+    },
+  });
+  await assert.rejects(
+    () => commands.run("message.attachment", { message_id: "7", part_name: "1", maxBytes: 1000 }),
+    /big\.zip.*5000 bytes, over the 1000-byte ATTACHMENT_MAX_BYTES cap/,
+  );
+  assert.equal(fetched, false); // nothing oversized ever enters the queue
+});
+
+test("message.attachment fetches an attachment whose size is exactly the cap", async () => {
+  const fetched = [];
+  const commands = load({
+    messages: {
+      listAttachments: async () => [{ name: "at-cap.bin", size: 100, contentType: "text/plain", partName: "1" }],
+      getAttachmentFile: async (id, partName) => {
+        fetched.push(partName);
+        return new File(["x".repeat(100)], "at-cap.bin", { type: "text/plain" });
+      },
+    },
+  });
+  const result = await commands.run("message.attachment", { message_id: "7", part_name: "1", maxBytes: 100 });
+  assert.deepEqual(fetched, ["1"]); // the cap is inclusive: at the cap is not over it
+  assert.deepEqual([...Buffer.from(result.data, "base64")], [..."x".repeat(100)].map((c) => c.charCodeAt(0)));
+});
+
+test("message.send builds File attachments into NewMessageDetails.attachments", async () => {
+  let sent = null;
+  const commands = load({
+    messages: { sendMessage: async (details) => { sent = details; return { messages: [] }; } },
+  });
+  const b64 = Buffer.from("hello").toString("base64");
+  await commands.run("message.send", {
+    to: ["a@b.c"], subject: "s", body: "t",
+    attachments: [{ name: "note.txt", contentType: "text/plain", data: b64 }],
+  });
+  assert.equal(sent.attachments.length, 1);
+  assert.equal(sent.attachments[0].name, "note.txt");
+  assert.equal(sent.attachments[0].file.name, "note.txt");
+  assert.equal(sent.attachments[0].file.type, "text/plain");
+  assert.equal(Buffer.from(await sent.attachments[0].file.arrayBuffer()).toString(), "hello");
+});
+
+test("send/draft without attachments carry no attachments key at all (behaviour unchanged)", async () => {
+  const seen = [];
+  const commands = load({
+    messages: {
+      sendMessage: async (details) => { seen.push(details); return { messages: [] }; },
+      saveMessage: async (details) => { seen.push(details); return { messages: [] }; },
+    },
+  });
+  await commands.run("message.send", { to: ["a@b.c"], subject: "s", body: "t", attachments: [] });
+  await commands.run("message.draft", { to: ["a@b.c"], subject: "s", body: "t" });
+  assert.equal("attachments" in seen[0], false); // [] ≡ absent (EC-8)
+  assert.equal("attachments" in seen[1], false);
+});
+
+test("message.draft builds File attachments into saveMessage details", async () => {
+  let saved = null;
+  const commands = load({
+    messages: { saveMessage: async (details) => { saved = details; return { messages: [] }; } },
+  });
+  await commands.run("message.draft", {
+    to: ["a@b.c"], subject: "s", body: "t",
+    attachments: [{ name: "x.bin", data: Buffer.from([1, 2, 3]).toString("base64") }],
+  });
+  assert.equal(saved.attachments[0].name, "x.bin");
+  assert.equal(saved.attachments[0].file.type, "application/octet-stream"); // defaulted
+  assert.deepEqual([...new Uint8Array(await saved.attachments[0].file.arrayBuffer())], [1, 2, 3]);
+});
+
+test("compose-window fallback carries attachments on ComposeDetails", async () => {
+  const seen = [];
+  const commands = load({
+    messages: {},
+    compose: {
+      beginNew: async (mode, details) => { seen.push(details); return { id: 7 }; },
+      sendMessage: async () => {},
+    },
+  });
+  await commands.run("message.send", {
+    to: ["a@b.c"], subject: "s", body: "t",
+    attachments: [{ name: "note.txt", data: Buffer.from("hi").toString("base64") }],
+  });
+  assert.equal(seen[0].attachments.length, 1);
+  assert.equal(seen[0].attachments[0].name, "note.txt");
+  assert.equal(Buffer.from(await seen[0].attachments[0].file.arrayBuffer()).toString(), "hi");
 });
 
 test("message.update passes an empty tags array through (clears tags)", async () => {

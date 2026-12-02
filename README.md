@@ -49,7 +49,7 @@ Handing an agent a GitHub token or an Odoo login is risky and noisy: the credent
 | [odoo-proxy](servers/odoo-proxy/) | 8087 | Application server over Odoo: manages the login session internally and exposes `/task/data`, `/task/messages`, and `/task/message` for project tasks. |
 | [tasks-server](servers/tasks-server/) | 8088 | REST API + zero-dependency web UI for tasks stored as markdown files with YAML frontmatter, organized per project with auto-incrementing IDs. |
 | [llm-proxy](servers/llm-proxy/) | 8089 | Credential-injecting reverse proxy for LLM inference. One host:port, one path prefix per provider — `/openrouter` → openrouter.ai, `/mlx-serve` → a local OpenAI-compatible server — per-route endpoint whitelist, optional model allowlist, unbuffered SSE passthrough. |
-| [thunderbird-proxy](servers/thunderbird-proxy/) | 8090 | Mail for agents. REST calls become commands from a closed set, executed by a bundled Thunderbird add-on that long-polls the proxy (an add-on can't be called over HTTP, so the bridge dials out) — read, search, flag, move, delete, draft, and send through your Thunderbird identity, plus folder create/rename/delete. |
+| [thunderbird-proxy](servers/thunderbird-proxy/) | 8090 | Mail for agents. REST calls become commands from a closed set, executed by a bundled Thunderbird add-on that long-polls the proxy (an add-on can't be called over HTTP, so the bridge dials out) — read, search, flag, move, delete, draft, and send through your Thunderbird identity, attachment manifests, raw-byte downloads, and attach-on-send/draft, plus folder create/rename/delete. |
 
 Each server has its own README with endpoints, setup, and configuration. How an
 agent reaches each of them — request path, port, upstream — is the routing diagram

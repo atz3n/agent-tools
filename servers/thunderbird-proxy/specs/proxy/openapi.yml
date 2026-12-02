@@ -1,7 +1,7 @@
 openapi: "3.0.3"
 info:
   title: thunderbird-proxy
-  version: "0.4.0"
+  version: "0.5.0"
   license:
     name: MIT
     url: https://spdx.org/licenses/MIT
@@ -192,9 +192,10 @@ paths:
                 body: { type: string, description: plain-text body (ignored when html is set) }
                 html: { type: string, description: send as HTML only — no plain-text alternative is attached and body is dropped }
                 identityId: { type: string, description: sending identity (GET /identities); defaults to the account default identity }
+                attachments: { $ref: "#/components/schemas/OutgoingAttachments" }
       responses:
         "200": { description: "{ sent: true, message: {...} }" }
-        "400": { description: invalid body (error names the offending field) }
+        "400": { description: "invalid body (error names the offending field); an attachment total over ATTACHMENT_MAX_BYTES is refused before dispatch, naming the attachment that crossed the cap" }
         "403": { description: recipient outside ALLOWED_SENDERS }
         "502": { description: add-on reported a failure }
         "504": { $ref: "#/components/responses/Disconnected" }
@@ -216,9 +217,10 @@ paths:
                 body: { type: string }
                 html: { type: string }
                 identityId: { type: string }
+                attachments: { $ref: "#/components/schemas/OutgoingAttachments" }
       responses:
         "200": { description: "{ draft: true, message: {...} }" }
-        "400": { description: invalid body }
+        "400": { description: "invalid body (attachment rules as on /mail/send)" }
         "403": { description: recipient outside ALLOWED_SENDERS }
         "502": { description: add-on reported a failure }
         "504": { $ref: "#/components/responses/Disconnected" }
@@ -311,11 +313,11 @@ paths:
         "504": { $ref: "#/components/responses/Disconnected" }
   /mail/{messageId}:
     get:
-      summary: Read one message — header plus body parts (command message.get)
+      summary: Read one message — header, body parts and attachment manifest (command message.get)
       parameters:
         - { $ref: "#/components/parameters/MessageId" }
       responses:
-        "200": { description: "{ header: {...}, parts: {...} }" }
+        "200": { description: "{ header: {...}, parts: {...}, attachments: [{ name, size, contentType, partName }] } — attachments is [] for a message without any; partName is the key the download route takes" }
         "502": { description: add-on reported a failure }
         "504": { $ref: "#/components/responses/Disconnected" }
     patch:
@@ -354,6 +356,29 @@ paths:
             add-on reported a failure (message already in the Trash, or
             trash membership could not be determined — the guard fails
             closed and refuses to delete)
+        "504": { $ref: "#/components/responses/Disconnected" }
+  /mail/{messageId}/attachments/{partName}:
+    get:
+      summary: >
+        Download one attachment as raw bytes (command message.attachment) —
+        the only non-JSON success body on the agent face; base64 is the
+        add-on↔proxy wire detail only. HEAD dispatches the command and
+        mirrors the status without the body.
+      parameters:
+        - { $ref: "#/components/parameters/MessageId" }
+        - { $ref: "#/components/parameters/PartName" }
+      responses:
+        "200":
+          description: >
+            raw attachment bytes; Content-Type is the attachment's own from
+            the manifest (application/octet-stream when it has none) —
+            byte-for-byte identical to the original
+        "502":
+          description: >
+            add-on reported a failure — unknown partName (named in the
+            error), or the attachment is larger than ATTACHMENT_MAX_BYTES
+            (the error names the cap; the size of a stored attachment is
+            only knowable add-on-side, so this failure originates there)
         "504": { $ref: "#/components/responses/Disconnected" }
   /addon/hello:
     post:
@@ -417,6 +442,15 @@ components:
         Thunderbird folder id, percent-encoded (ids contain '/', ':' and
         sometimes '[ ]', e.g. "account4%3A%2F%2FINBOX%2FNews"). Ids are
         path-derived — renaming a folder changes its id.
+    PartName:
+      name: partName
+      in: path
+      required: true
+      schema: { type: string, pattern: "^[0-9]+(\\.[0-9]+)*$" }
+      description: >
+        Dotted MIME part name from the attachment manifest of
+        GET /mail/{messageId} ("1", "1.2") — the only key Thunderbird's
+        getAttachmentFile accepts. A non-conforming value is a 404, not a 400.
   responses:
     Disconnected:
       description: Thunderbird not connected, or the command timed out
@@ -426,3 +460,17 @@ components:
             type: object
             properties:
               error: { type: string }
+  schemas:
+    OutgoingAttachments:
+      type: array
+      description: >
+        outgoing attachments (optional) — the decoded total across all
+        entries is capped at ATTACHMENT_MAX_BYTES and checked proxy-side
+        before dispatch; [] is valid and identical to omitting the field
+      items:
+        type: object
+        required: [name, data]
+        properties:
+          name: { type: string, description: attachment file name — non-empty }
+          contentType: { type: string, description: defaults to application/octet-stream }
+          data: { type: string, description: base64-encoded bytes (line-wrapped input is accepted and stripped) }

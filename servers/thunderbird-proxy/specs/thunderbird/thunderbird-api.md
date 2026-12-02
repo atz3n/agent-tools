@@ -7,8 +7,10 @@ be settled empirically (account ids are strings, not integers; argument validati
 per-session nature of message ids). Every claim below carries how it was established.
 
 Baseline for all live entries: **Thunderbird 161.0**, bridge add-on **1.4.2**, MV2 background page,
-run 2026-11-28 against a live profile (IMAP accounts plus Local Folders). Source entries: upstream
-**comm-central** (`mail/components/extensions/`) via searchfox, fetched 2026-11-29.
+run 2026-11-28 against a live profile (IMAP accounts plus Local Folders). The attachment-surface
+entries (§5/§6, §11.6–7) were verified live **2026-12-02** with bridge add-on **1.5.0** on the same
+profile. Source entries: upstream **comm-central** (`mail/components/extensions/`) via searchfox,
+fetched 2026-11-29.
 
 | Mark | Meaning |
 |------|---------|
@@ -104,6 +106,12 @@ Two folder-record facts the bridge defends against instead of relying on:
 | `messages.query(queryInfo)` | ✅ | `subject`/`body`/`author`/`recipients`/`folderId`/`accountId` accepted. **Read-state property:** `{ read: false }` is the variant the running build accepts (returned 185 unread); the `{ unread }` fallback in the bridge stayed unused |
 | `messages.get(id)` | ✅ | Header object; the bridge reads `id`, `subject`, `author`, `date`, `read`, `flagged`, `new`, `size`, `folder{id,name}`, `folderId` |
 | `messages.getFull(id, { decodeContent: true })` | ✅ | Returns an **array** of parts. Containers (`multipart/alternative`) carry `parts` and no `body`; leaves carry a decoded `body` (`text/plain` 3840 chars, `text/html` 17040 chars). `partName` is dotted (`1`, `1.1`, `1.2`); each part has `contentType`, `headers`, `size` |
+| `messages.listAttachments(id)` | ✅ + 🔎 | → `MessageAttachment[]` with `name`, `contentType`, `size`, `partName`, `contentDisposition`, `headers`, `type` (TB 153). `partName` is the same dotted MIME part name `getFull` uses and the only key `getAttachmentFile` accepts — there is **no numeric part index** on current Thunderbird (`downloadAttachment`/`partIndex` are the superseded TB 115-era API). Added TB 88 (docs@webext-docs `release-mv2`). **Live on 161 (add-on 1.5.0, 2026-12-02):** a 500 KB attachment reported `{name, size: 500000, contentType, partName: "1.2"}` — `size` **is the decoded size** (§11.6 answered); a message with no attachments returns `[]` |
+| `messages.getAttachmentFile(id, partName)` | ✅ + 🔎 | → DOM `File`. Added TB 88 (docs@`release-mv2`); `partName` is its only key — `downloadAttachment`/`partIndex` exist on **no current branch** (absent from `esr-mv2` and the tip schema). **Live on 161 (add-on 1.5.0): byte-exact round-trip** — sent a 500 KB random file to self, downloaded it through the proxy, `cmp`/`sha256` identical to the source; the `arrayBuffer()` → base64 → proxy-decode chain loses nothing |
+
+Upstream's other `MessageAttachment` properties (`contentDisposition`, `headers`, `type`,
+`contentId`) stay out of the agent-face manifest — the four fields the download route consumes
+are `name`, `size`, `contentType`, `partName`.
 
 Message header properties relied on: `id`, `subject`, `author`, `date`, `read`, **`flagged`** (the
 agent face calls it `starred`), `new`, `size`, `folder{id,name}`, `folderId`. ✅
@@ -126,6 +134,8 @@ message: {} }` (the schema path would return a header copy). The bridge falls ba
 `compose.beginNew` + `compose.sendMessage` when the function is missing; empty `cc`/`bcc` arrays
 stay omitted because Thunderbird's handling of `[]` is unspecified |
 | `messages.saveMessage(outgoing)` | ✅ + 🔎 | Works live on 161 with `messages.save` declared. Schema: `mode` ∈ `draft`/`template` (default `draft`), same `{ messages: [...] }` return |
+| `NewMessageDetails.attachments` (`sendMessage`/`saveMessage`) | ✅ (`saveMessage`) + 🔎 | Array of `compose.FileAttachment` = `{file?: DOM File, name?}` — the old data-URL shape is gone (three-way agreement: docs `release-mv2`, `esr-mv2`, tip `compose.json`). The bridge maps the agent-face `{name, contentType?, data (base64)}` to `File` objects. **Live on 161 (add-on 1.5.0): `saveMessage` with a `File` produced a real attachment** — the draft carried `draft-att.bin` (part 1.2), downloaded byte-identical. The `sendMessage` half stays unexercised on this baseline (the function is stripped, §6 send row) |
+| `ComposeDetails.attachments` (compose fallback) | ✅ + 🔎 | Honoured in the `begin*` functions since TB 82 (docs@`release-mv2`), same `FileAttachment` shape. **Live on 161 (add-on 1.5.0): the fallback send (the live send path on this baseline) delivered a self-addressed mail with the attachment intact** — arrived in Inbox, downloadable via the manifest; EC-7 did not trigger |
 
 ## 7. `mailBulk` — this repository's own experiment API
 
@@ -197,7 +207,8 @@ curl -s -H "$AUTH" "$PROXY/accounts"                                  # id types
 curl -s -H "$AUTH" "$PROXY/identities"
 curl -s -H "$AUTH" "$PROXY/folders?account=<accountId>"              # path/specialUse shapes
 curl -s -H "$AUTH" "$PROXY/mail/list?account=<accountId>&folder=INBOX&limit=3"
-curl -s -H "$AUTH" "$PROXY/mail/<id>"                                 # parts + decodeContent
+curl -s -H "$AUTH" "$PROXY/mail/<id>"                                 # parts + decodeContent + attachment manifest
+curl -s -H "$AUTH" "$PROXY/mail/<id>/attachments/<partName>" -o /tmp/dl.bin   # raw bytes; cmp against a known source
 curl -s -H "$AUTH" -H "$CT" -X POST "$PROXY/mail/mark" -d '{"ids":[987654],"read":true}'   # stale id → 502 naming it
 
 # Self-cleaning rename-guard check (Local Folders): create two, collide, delete both.
@@ -226,3 +237,19 @@ clean up in the UI.
 4. `OutgoingMessage.identityId` — **answered 🔎**: a string identity id (as handed out by
    `identities.list`), needs `accountsRead`. Live send remains unexercised for this document's runs;
    the fallback path passes the same id to `compose.beginNew`.
+5. `messages.query` `hasAttachments` filter — **answered 🔎**: exists **at comm-central tip only**
+   (range-aware `hasAttachments`), absent from the release-train docs — newer than the baseline, so
+   `/mail/list` marking stays out of scope. Re-check live when the filter reaches a release.
+6. `listAttachments` `size` = decoded bytes? — **answered ✅**: live on 161 (add-on 1.5.0) a
+   500 000-byte source file was reported as `size: 500000` — decoded bytes, so the proxy's cap
+   means real bytes on both sides.
+7. Attachment live round-trips — **answered ✅ (2026-12-02, add-on 1.5.0, TB 161)**: manifest of a
+   known message ✅; `curl -o` + `cmp` byte-exact download ✅; send-with-attachment via the compose
+   fallback ✅; draft-with-attachment ✅. Test mail was moved to Trash afterwards (never purged).
+   `hasAttachments` (tip-only filter) stays unprobed — the proxy's query surface does not expose it.
+8. Upstream sanitisation of outgoing attachment `name`/`contentType` in MIME headers — the proxy
+   refuses control characters and values over 255 characters on both faces (send/draft validation;
+   the download response's reflected `Content-Type` falls back to `application/octet-stream`), so
+   the injection class never leaves the proxy. Whether Thunderbird further constrains
+   printable-but-unusual names (`../`, 255 chars) in `Content-Disposition` is unverified —
+   cosmetic once the dangerous class is refused proxy-side.

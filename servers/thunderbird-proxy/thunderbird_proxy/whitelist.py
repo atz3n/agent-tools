@@ -11,11 +11,14 @@ method 405.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, unquote
+
+from . import config
 
 # Message ids are the numeric session keys Thunderbird hands out (the add-on
 # converts them with Number()), so digits only — a route accepting arbitrary
@@ -26,6 +29,11 @@ _MESSAGE_ID = r"\d+"
 # "account3/INBOX/News"), so callers must percent-encode it; the pattern
 # refuses a literal '/', so routing never sees a decoded separator.
 _FOLDER_ID = r"[^/?]+"
+
+# The one key Thunderbird's getAttachmentFile accepts is the dotted MIME part
+# name ("1", "1.2") that listAttachments reports and getFull's parts carry;
+# anything else under /mail/{id}/attachments/ is a 404.
+_PART_NAME = r"\d+(?:\.\d+)*"
 
 
 @dataclass(frozen=True)
@@ -80,6 +88,12 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     _endpoint("POST", r"^/mail/mark$", "messages.mark"),
     _endpoint("POST", r"^/mail/trash$", "messages.trash"),
     _endpoint("GET", rf"^/mail/(?P<message_id>{_MESSAGE_ID})$", "message.get", path_params=("message_id",)),
+    _endpoint(
+        "GET",
+        rf"^/mail/(?P<message_id>{_MESSAGE_ID})/attachments/(?P<part_name>{_PART_NAME})$",
+        "message.attachment",
+        path_params=("message_id", "part_name"),
+    ),
     _endpoint("PATCH", rf"^/mail/(?P<message_id>{_MESSAGE_ID})$", "message.update", path_params=("message_id",)),
     _endpoint("DELETE", rf"^/mail/(?P<message_id>{_MESSAGE_ID})$", "message.delete", path_params=("message_id",)),
 )
@@ -153,6 +167,73 @@ def _recipient_list(value: object, field: str, item_label: str = "strings", allo
     return ""
 
 
+ATTACHMENT_KEYS = frozenset({"name", "contentType", "data"})
+
+# Outgoing attachment metadata reaches the MIME headers of mail sent as the
+# user, so a control character in it is header injection and both fields are
+# refused if they carry one or exceed this length.
+ATTACHMENT_TEXT_MAX = 255
+_UNSAFE_TEXT = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _attachments(value: object) -> tuple[list[dict[str, Any]] | None, str]:
+    """Validate outgoing attachments: [{name, contentType?, data (base64)}].
+
+    Decodes each `data` to measure real bytes — the total across all
+    attachments is capped at ATTACHMENT_MAX_BYTES and checked here, before
+    dispatch, so an oversized payload never enters the in-memory queue. The
+    error names the attachment that crossed the line, not just the total.
+    """
+    if not isinstance(value, list):
+        return None, "attachments must be an array of objects"
+    items: list[dict[str, Any]] = []
+    total = 0
+    for index, item in enumerate(value):
+        if not isinstance(item, dict):
+            return None, f"attachments[{index}] must be an object"
+        unknown = set(item) - ATTACHMENT_KEYS
+        if unknown:
+            return None, (
+                f"attachments[{index}] has an unsupported field: {sorted(unknown)[0]} "
+                f"(allowed: {', '.join(sorted(ATTACHMENT_KEYS))})"
+            )
+        name = item.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None, f"attachments[{index}] name is required and must be a non-empty string"
+        if len(name) > ATTACHMENT_TEXT_MAX or _UNSAFE_TEXT.search(name):
+            return None, (
+                f"attachments[{index}] name must be at most "
+                f"{ATTACHMENT_TEXT_MAX} characters without control characters"
+            )
+        data = item.get("data")
+        if not isinstance(data, str) or not data.strip():
+            return None, f"attachments[{index}] data is required and must be a base64 string"
+        encoded = re.sub(r"\s", "", data)  # accept line-wrapped base64; the add-on's atob will not see newlines
+        try:
+            raw = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            return None, f"attachments[{index}] ('{name}') data is not valid base64"
+        total += len(raw)
+        if total > config.ATTACHMENT_MAX_BYTES:
+            return None, (
+                f"attachments[{index}] ('{name}') pushes the attachment total past the "
+                f"ATTACHMENT_MAX_BYTES cap of {config.ATTACHMENT_MAX_BYTES} bytes"
+            )
+        entry: dict[str, Any] = {"name": name, "data": encoded}
+        if "contentType" in item:
+            content_type = item["contentType"]
+            if not isinstance(content_type, str) or not content_type.strip():
+                return None, f"attachments[{index}] contentType must be a non-empty string"
+            if len(content_type) > ATTACHMENT_TEXT_MAX or _UNSAFE_TEXT.search(content_type):
+                return None, (
+                    f"attachments[{index}] contentType must be at most "
+                    f"{ATTACHMENT_TEXT_MAX} characters without control characters"
+                )
+            entry["contentType"] = content_type
+        items.append(entry)
+    return items, ""
+
+
 def validate_mail_body(body: bytes) -> tuple[dict[str, Any] | None, str]:
     """Parse and police a message.send / message.draft JSON body.
 
@@ -198,6 +279,12 @@ def validate_mail_body(body: bytes) -> tuple[dict[str, Any] | None, str]:
         params["plainTextBody"] = None
         params["body"] = html
         params["isPlainText"] = False
+    if "attachments" in payload:
+        attachments, error = _attachments(payload["attachments"])
+        if attachments is None:
+            return None, error
+        if attachments:  # [] is valid and identical to omitting the field
+            params["attachments"] = attachments
     return params, ""
 
 

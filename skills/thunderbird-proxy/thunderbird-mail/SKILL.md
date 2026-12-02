@@ -1,7 +1,7 @@
 ---
 disable-model-invocation: true
 name: thunderbird-mail
-description: Manage email through the local thunderbird-proxy on port 8090 — list accounts, create/rename/delete folders, read, search, flag, move, trash, draft, and send messages via your Thunderbird installation.
+description: Manage email through the local thunderbird-proxy on port 8090 — list accounts, create/rename/delete folders, read, search, flag, move, trash, draft, and send messages (with attachments) via your Thunderbird installation.
 ---
 
 This skill provides instructions for calling the thunderbird-proxy via REST. The proxy runs on `localhost:8090` and executes every operation inside Thunderbird through its bridge add-on — mail accounts and credentials stay in Thunderbird, you only see JSON.
@@ -57,8 +57,16 @@ curl -s -H "$AUTH" "$PROXY/folders?account=<accountId>"       # folders of one a
 curl -s -H "$AUTH" "$PROXY/mail/list?folderId=<folderId>&limit=10"
 curl -s -H "$AUTH" "$PROXY/mail/list?account=<accountId>&folder=Inbox&limit=10"
 
-# One message: header + body parts (text/plain sections are in parts)
+# One message: header + body parts (text/plain sections are in parts) +
+# attachment manifest (name, size, contentType, partName per attachment; []
+# when the message has none)
 curl -s -H "$AUTH" "$PROXY/mail/<messageId>"
+
+# Download one attachment — raw bytes, byte-for-byte the original file; the
+# partName comes from the manifest. A 502 naming the cap means the stored
+# attachment exceeds ATTACHMENT_MAX_BYTES; a 502 naming the part means the
+# manifest has no such part.
+curl -s -H "$AUTH" "$PROXY/mail/<messageId>/attachments/1.2" -o invoice.pdf
 
 # Search (at least one field; optional account/folder scope)
 curl -s -H "$AUTH" "$PROXY/mail/search?subject=invoice&folderId=<folderId>"
@@ -173,7 +181,19 @@ curl -s -H "$AUTH" -X POST "$PROXY/mail/send" \
 curl -s -H "$AUTH" -X POST "$PROXY/mail/draft" \
   -H "Content-Type: application/json" \
   -d '{"to":["someone@example.com"],"subject":"Subject","body":"Draft body"}'
+
+# Attach a file to a send or draft — base64 in the JSON body (`base64 -w0`
+# is one shell call). The decoded total across all attachments is capped at
+# ATTACHMENT_MAX_BYTES (default 25 MiB), checked before anything is sent; the
+# 400 names the attachment that crossed the cap.
+curl -s -H "$AUTH" -X POST "$PROXY/mail/send" \
+  -H "Content-Type: application/json" \
+  -d "{\"to\":[\"someone@example.com\"],\"subject\":\"report\",\"body\":\"attached\",\"attachments\":[{\"name\":\"report.pdf\",\"contentType\":\"application/pdf\",\"data\":\"$(base64 -w0 report.pdf)\"}]}"
 ```
+
+A `504` on a send with attachments does **not** mean it failed — a large
+upload to a rate-limited provider can outlive the timeout while the send
+still completes. Re-check Sent/Drafts before retrying; never blind-retry.
 
 Add `"identityId"` (from `GET /identities`) to send from a specific address;
 without it Thunderbird picks the account's default identity. Add `"html":
