@@ -201,9 +201,11 @@ pia_ps_all() {
 # 'head -1' here to find "the latest stopped" container, use pia_last_stopped.
 pia_ps() {
     local dind_names
+    # the name list reaches awk through the environment, not '-v': BSD awk
+    # (macOS) refuses a -v value holding a newline, which is what a list is
     dind_names="$(docker ps -a --filter "label=pia-role=dind" --format '{{.Names}}' 2>/dev/null)"
-    pia_ps_all "$@" | awk -F'\t' -v dinds="$dind_names" '
-        BEGIN { n = split(dinds, a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1 }
+    pia_ps_all "$@" | PIA_DIND_NAMES="$dind_names" awk -F'\t' '
+        BEGIN { n = split(ENVIRON["PIA_DIND_NAMES"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1 }
         !skip[$2]
     '
 }

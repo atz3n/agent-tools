@@ -1172,6 +1172,56 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# --- pia_ps against a stubbed daemon, with several dind siblings at once (one
+# sibling alone is a one-name list, which never tripped the -v problem)
+eval "$(grep -E '^(PREFIX|PROJECT_NAME)=' "$AGENTS")"
+eval "$(sed -n '/^pia_ps_all() /,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^pia_ps() /,/^}/p' "$AGENTS")"
+
+if grep -q 'awk.*-v dinds=' "$AGENTS"; then
+    TOTAL=$((TOTAL + 1))
+    echo -e "  ${RED}FAIL${NC}: pia_ps must not hand awk the dind list as a -v value (BSD awk refuses a newline in one)"
+    FAIL=$((FAIL + 1))
+else
+    TOTAL=$((TOTAL + 1))
+    echo -e "  ${GREEN}PASS${NC}: pia_ps hands awk the dind list in a form BSD awk accepts"
+    PASS=$((PASS + 1))
+fi
+
+docker() {
+    case "$*" in
+        *pia-role=dind*) printf 'pia-b-dind\npia-a-dind\n' ;;
+        *) printf 'aaa111\tpia-a\tUp 1 minute\t2026-01-01 00:00:00 +0000 UTC\nbbb222\tpia-a-dind\tExited (0) 3 minutes ago\t2026-01-01 00:00:00 +0000 UTC\nccc333\tpia-b\tUp 2 minutes\t2026-01-01 00:00:00 +0000 UTC\nddd444\tpia-b-dind\tExited (0) 1 minute ago\t2026-01-01 00:00:00 +0000 UTC\n' ;;
+    esac
+}
+ps_out="$(pia_ps 2>&1)"
+unset -f docker
+ps_names="$(printf '%s\n' "$ps_out" | cut -f2 | tr '\n' ' ')"
+assert_output_contains "pia-a " "$ps_names" "pia_ps lists agents found by name prefix"
+assert_output_contains "pia-b " "$ps_names" "pia_ps lists agents found by project label"
+assert_output_not_contains "pia-a-dind" "$ps_names" "pia_ps hides a dind sibling"
+assert_output_not_contains "pia-b-dind" "$ps_names" "pia_ps hides every dind sibling"
+
+# a dind list that names only whole containers must hide exactly those: a query
+# that answers every 'docker ps' with the same full row (as the sh/monitor/urls
+# shims do) must not hide the agent itself
+docker() { printf 'aaa111\tpia-a\tUp 1 minute\t2026-01-01 00:00:00 +0000 UTC\n'; }
+ps_out="$(pia_ps 2>&1)"
+unset -f docker
+assert_output_contains "pia-a" "$ps_out" "pia_ps skips only whole names, not tokens of a row"
+
+# with no dind siblings at all the exclusion list is empty and must not swallow
+# the agents (awk 'split' of an empty string yields no fields)
+docker() {
+    case "$*" in
+        *pia-role=dind*) : ;;
+        *) printf 'aaa111\tpia-a\tUp 1 minute\t2026-01-01 00:00:00 +0000 UTC\n' ;;
+    esac
+}
+ps_out="$(pia_ps 2>&1)"
+unset -f docker
+assert_output_contains "pia-a" "$ps_out" "pia_ps lists agents when no dind sibling exists"
+
 # =============================================================================
 # SECTION 18: 'pia monitor' chart helpers (sparkline, bar, ingest, dashboard)
 # =============================================================================
