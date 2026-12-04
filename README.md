@@ -128,7 +128,7 @@ cd servers/github-proxy && python3 -m unittest tests.test_server -v
 
 ## Documentation
 
-[AGENTS.md](AGENTS.md) is the full project reference — architecture, directory layout, per-server technical details, development conventions, and security notes. [harnesses/pia/README.md](harnesses/pia/README.md) covers the harness in depth. Both are written to be read by humans and agents alike.
+[AGENTS.md](AGENTS.md) is the full project reference — architecture, directory layout, per-server technical details, repo-specific rules, and security notes. [CONVENTIONS.md](CONVENTIONS.md) holds the project-agnostic coding rules (the change ladder, the comment policy) and is written to be linked from any project's `AGENTS.md` — this one included — through <https://raw.githubusercontent.com/atz3n/agent-tools/main/CONVENTIONS.md>; link it or copy it as your project prefers — a link keeps the rules current — and note that changes land on the default branch, so the file's commit history is its changelog. [harnesses/pia/README.md](harnesses/pia/README.md) covers the harness in depth. All three are written to be read by humans and agents alike.
 
 ## Security Notes
 
