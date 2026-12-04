@@ -359,6 +359,7 @@ To use: copy the template into a project and run the initialization prompt from 
 - Tests use `unittest` with `unittest.mock` for patching. The thunderbird-proxy add-on additionally has node unit tests (`addon/__test__/`, `node --test`, vm-loaded `commands.js` with a stubbed `browser`), wired into its `test-project.sh`.
 - Tests cover each service's whitelist, credential loading and injection, and HTTP-face semantics (status codes, methods, streaming, shutdown); the suites' own test names are the list.
 - Tests import the server module directly (tasks-server prepends `sys.path`; the others import through the package directory/cwd) — no actual server is started.
+- One suite lives outside `servers/`: `skills/misc/codebase-review-autopilot/scripts/test_review_status.py` pins the tracker-parsing contract the review autopilot stops on. Stdlib `unittest`, nothing wires it — run it directly with `python3`.
 
 ### Code Quality
 

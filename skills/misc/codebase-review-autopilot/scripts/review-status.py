@@ -17,6 +17,11 @@ a later pass, so the LAST occurrence of an id wins. Section is the nearest
 preceding `## ` heading (Bugs / Improvements / New findings) — Bug-class
 sections decide the relaxed closing rule, so the section is reported.
 
+`Overall status:` has exactly one home, the header line above the first
+`# Pass` heading, and is read only there: a pass that quotes the string —
+in a finding about a doc that states the rule, or in a refused instruction
+reproduced for the record — must not flip the verdict this loop stops on.
+
 Exit code: 0 when the file exists and parsed, 2 when the file is missing
 (no review.md yet — the loop starts at pass 1), 1 on unusable arguments.
 """
@@ -56,10 +61,11 @@ def main() -> int:
     findings: dict[str, tuple[str, str, str]] = {}
 
     for line in lines:
-        m = OVERALL.search(line)
-        if m:
-            overall = m.group(1)  # last occurrence wins
-            continue
+        if passes == 0:  # header region only — see the Overall status note above
+            m = OVERALL.search(line)
+            if m:
+                overall = m.group(1)
+                continue
         if PASS.match(line):
             passes += 1
             continue
