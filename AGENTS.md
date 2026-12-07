@@ -8,12 +8,48 @@ The catalog — every service, its port, what it does, and the skills and templa
 
 ## Conventions
 
-Read [CONVENTIONS.md](CONVENTIONS.md) before writing anything — it holds the project-agnostic rules
-(KISS/DRY/YAGNI, the change ladder, the comment policy) and binds this repo exactly like every other
-project that links it. Do not restate those rules here; a second copy is what drifts. What follows is
-true only of this repository.
-
 - Stdlib-only for servers.
+- KISS, DRY, YAGNI — prefer the smallest elegant solution; no speculative abstractions, no unused knobs.
+- The smallest change is chosen by a ladder, top rung first: does it need to exist at all → does
+  something here already do it → the stdlib or the platform → a dependency already installed → one
+  readable line. Stop at the first rung that holds and write the minimum there. A new dependency is
+  never a free rung.
+- A bug fix is one change in the shared code: grep every caller of what you touch, then fix the root
+  cause once there — never patch a caller around a shared defect.
+- Code you move or merge keeps its error handling and validation; a refactor that quietly drops them
+  is a regression, not a simplification.
+- Deletion beats addition, never at a trust boundary: validation of anything the caller controls,
+  error handling that prevents data loss, and security checks stay even when they look unused.
+- New non-trivial logic — a branch, a loop, a parser, a permission check — leaves one small test
+  behind; trivial changes need none.
+- Comments are the exception; **the default is none.** Code must be self-documenting. A comment is
+  justified only when both hold: (1) the information cannot live anywhere it would be enforced — a
+  type, an exhaustive match, a derived list, a test, an error or log message, the commit message;
+  and (2) you can name in one sentence what breaks if it is missing. If you cannot name it, it goes;
+  "helpful", "clearer" and "explains my change" do not count. Re-check the comments you added at the
+  end with the same scepticism you would bring to a stranger's.
+  - Information that qualifies — what the code cannot tell the reader: a local invariant, a security
+    property, a data or protocol contract (units, NULL-vs-absent, throw conditions), or a fact another
+    component owns and this codebase cannot verify (e.g. a value validated on write elsewhere).
+  - Comments must stay true, not merely be true today. Do not name things that move: identifiers owned
+    elsewhere, counts, timings, other components' internals, tracker ids (`(C1)`), `// temporary`,
+    `// remove after X is deployed`. Name the concept, not the identifier. Frozen names are fine on
+    purpose — anything the project guarantees won't change (an applied migration, a name pinned by an
+    external spec). The test is "can this still be true after the next refactor?", not "is this a
+    cross-reference?".
+  - When you rename or drop an identifier, grep for it and fix the comments and docs that name it.
+  - A fact that crosses a boundary has exactly one home: the project's interface doc or catalog. A code
+    comment states the local consequence, never a copy of the contract. Which home is decided by the
+    reader's context, not by tidiness: assume whoever edits a file has only that file — a comment is read
+    automatically, a doc only if someone thinks to open it. So what breaks if unseen stays beside the
+    code; what an agent would merely re-derive expensively (measurements, versions, upstream bug ids,
+    observed response shapes) goes to the interface doc, with a pointer naming the file, never a section.
+    This decides where a fact lives, never whether it is written: the one-sentence test still names the
+    price, and "loses context" is not a price.
+  - Structural comments that match a directory's existing style (section banners where every sibling
+    has them) stay; do not make one file the odd one out.
+  - A file's comment density is the norm for its next edit — prose-heavy files breed prose. Prune the
+    file you are in, and never copy a comment's style to a file that has none.
 
 ---
 
@@ -164,4 +200,3 @@ edit.
 - The llm-proxy OpenRouter key is stored as a file in `secrets/` (gitignored) and injected into backend requests internally — agent containers configured against the proxy never hold a provider key. The proxy is intentionally unauthenticated by default (localhost-only publish, single-user host, agents you control); pair it with a dedicated openrouter key carrying a small per-key spend limit, and set `LLM_PROXY_TOKEN` before the host is shared or the port is reachable beyond localhost.
 - The thunderbird-proxy's three secrets are stored as files in `secrets/` (gitignored) and are **mandatory**; the add-on's options page holds the add-on token and the response secret (never the agent token). The agent token exposes your mailboxes (read, send as you) to anything that can reach port 8090, so the compose file publishes loopback-only and `ALLOWED_SENDERS` can restrict recipients.
 - All proxies reject non-whitelisted endpoints, minimizing the attack surface.
-- `CONVENTIONS.md` is published at a public URL and its text is obeyed by agents that have never seen this repo, so nothing host-specific — paths, ports, internal URLs, tokens — may ever enter it.

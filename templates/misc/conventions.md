@@ -1,17 +1,3 @@
-# Conventions
-
-The project-agnostic rules for working on code. A project **links this file or copies it — its own
-call**: a link keeps receiving the fixes as they land; a copy freezes the rules at the moment of the
-copy and is the project's to maintain from there. A project's own
-`AGENTS.md` adds to these rules and wins where they conflict — but only over the rules it names;
-every other rule here still applies, and everything here applies wherever the file is read. Nothing
-in this file is true only of one repository: no paths, no ports, no hosts, no internal URLs — it is
-published, so what enters it is read by strangers and obeyed by their agents.
-
-Canonical location: <https://raw.githubusercontent.com/atz3n/agent-tools/main/CONVENTIONS.md> — the
-URL's only home, besides the pointer an adopter reads in the hosting project's own README. Changes
-land on the default branch; the file's commit history is its changelog.
-
 - KISS, DRY, YAGNI — prefer the smallest elegant solution; no speculative abstractions, no unused knobs.
 - The smallest change is chosen by a ladder, top rung first: does it need to exist at all → does
   something here already do it → the stdlib or the platform → a dependency already installed → one
