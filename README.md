@@ -75,6 +75,7 @@ Install into `~/.pi/agent/skills/<feature>/<skill>/` — the exact commands, the
 ## Templates (`templates/`)
 
 - [llm-wiki](templates/llm-wiki/) — a template for LLM-assisted knowledge bases: an idea file you hand to any coding agent, plus the wiki spec and conventions it should maintain.
+- [conventions.md](templates/misc/conventions.md) — the project-agnostic coding rules (the change ladder, the comment policy) as a standalone file, ready to link or copy into your own project's `AGENTS.md`.
 
 ## Quick Start
 
@@ -128,7 +129,7 @@ cd servers/github-proxy && python3 -m unittest tests.test_server -v
 
 ## Documentation
 
-[AGENTS.md](AGENTS.md) is the full project reference — architecture, development conventions, per-server technical details, repo-specific rules, and security notes. [CONVENTIONS.md](CONVENTIONS.md) holds the project-agnostic coding rules (the change ladder, the comment policy) and is written to be linked from any project's `AGENTS.md` — this one included — through <https://raw.githubusercontent.com/atz3n/agent-tools/main/CONVENTIONS.md>; link it or copy it as your project prefers — a link keeps the rules current — and note that changes land on the default branch, so the file's commit history is its changelog. [harnesses/pia/README.md](harnesses/pia/README.md) covers the harness in depth. All three are written to be read by humans and agents alike.
+[AGENTS.md](AGENTS.md) is the full project reference — architecture, development conventions (the project-agnostic rules live there too; a standalone copy is available at [templates/misc/conventions.md](templates/misc/conventions.md)), per-server technical details, repo-specific rules, and security notes. [harnesses/pia/README.md](harnesses/pia/README.md) covers the harness in depth. Both are written to be read by humans and agents alike.
 
 ## Security Notes
 
