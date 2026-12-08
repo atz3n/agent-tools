@@ -631,6 +631,18 @@ warn_ssh_forward() {
     log_warn "Nothing inside the container can fix it: re-bind with 'pia restart ${name} --ssh'."
 }
 
+# Validate the '-m' directory. Callers must run this BEFORE they create or
+# destroy anything: build_docker_args is read through a process substitution,
+# so the 'exit' it makes on a bad directory ends only the subshell and the
+# caller would go on to run 'docker create/run' with truncated arguments.
+validate_mount_dir() {
+    [ -z "${MOUNT_DIR:-}" ] && return 0
+    if [ ! -d "$MOUNT_DIR" ]; then
+        log_error "Mount directory '${MOUNT_DIR}' does not exist."
+        return 1
+    fi
+}
+
 # Build docker run arguments shared between run and restart
 # Outputs one argument per line for safe reassembly by callers
 build_docker_args() {
@@ -668,10 +680,7 @@ build_docker_args() {
     fi
 
     if [ -n "$MOUNT_DIR" ]; then
-        if [ ! -d "$MOUNT_DIR" ]; then
-            log_error "Mount directory '${MOUNT_DIR}' does not exist."
-            exit 1
-        fi
+        validate_mount_dir || exit 1
         echo "-v"
         echo "$(cd "${MOUNT_DIR}" && pwd):/workspace"
         echo "-w"
@@ -1620,6 +1629,7 @@ cmd_create() {
     # Usage-level --docker checks (mode + workspace) come first, before any
     # container or image is touched.
     validate_docker_request || exit 1
+    validate_mount_dir || exit 1
 
     if [ -z "$name" ]; then
         name="$(generate_random_name)"
@@ -1712,6 +1722,7 @@ cmd_run() {
     # Usage-level --docker checks (mode + workspace) come first, before any
     # container or image is touched.
     validate_docker_request || exit 1
+    validate_mount_dir || exit 1
 
     if [ -z "$name" ]; then
         name="$(generate_random_name)"
@@ -2009,6 +2020,7 @@ cmd_restart() {
 
     # Usage-level --docker checks (mode + workspace) come first.
     validate_docker_request || exit 1
+    validate_mount_dir || exit 1
 
     name="$(ensure_prefix "$name")"
 

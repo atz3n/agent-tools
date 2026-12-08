@@ -52,6 +52,7 @@ eval "$(sed -n '/^wait_dind_ready()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_create_args()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^start_dind_sibling()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 
 # --- SECTION: general (parsing) — always runs -------------------------------
 

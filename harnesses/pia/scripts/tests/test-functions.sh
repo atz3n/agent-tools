@@ -388,6 +388,7 @@ eval "$(sed -n '/^IMAGE_NAME=/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 
 MOUNT_DIR="" SSH_FLAG=""
 result=$(build_docker_args "test-container")
@@ -1940,6 +1941,7 @@ fi
 # --- build_docker_args mounts the socket AND says when nobody is behind it ---
 
 eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
 

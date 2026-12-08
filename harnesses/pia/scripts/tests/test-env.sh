@@ -39,6 +39,7 @@ eval "$(sed -n '/^IMAGE_NAME=/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 
 MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE=""
 ENV_ARGS_OUT="$(ENV_SPECS="$(printf 'FOO=bar\nBAZ')" && build_docker_args "pia-envargs")"
