@@ -44,7 +44,7 @@ The `pia` CLI lets you run multiple pi-agent containers in parallel, each with i
 | `pia list` / `pia ls` | List all agent containers |
 | `pia clean` | Remove all stopped agent containers (kept `pia-keep-*` containers are never removed) |
 | `pia resume` / `pia rs` | Start the most recently stopped agent container and jump straight into its last pi session |
-| `pia ask [NAME] <prompt>` | One-shot non-interactive pi prompt (`pi --print`); omit NAME for an ephemeral container |
+| `pia ask [NAME] <prompt>` | One-shot non-interactive pi prompt (`pi --print`); omit NAME for an ephemeral container, `-m <dir>` to give it a workspace |
 | `pia restart [NAME] [OPTIONS]` | Restart a named container, continuing its last pi session — unchanged/omitted flags resume in place, changed flags re-create but carry the conversation over, `--fresh` forces a recreate with a clean session |
 | `pia exec [NAME] [CMD]` | Execute a command in a running container |
 | `pia sh [NAME]` / `pia shell [NAME]` | Open an interactive bash shell in a running container (NAME may be omitted if only one is running) |
@@ -150,6 +150,9 @@ pia rs
 # One-shot non-interactive prompt (ephemeral container, removed afterwards)
 pia ask "Summarize the TODOs in this repo"
 
+# ... about a folder: '-m' mounts it as /workspace in that throwaway container
+pia ask -m . "What TODOs are in this repo?"
+
 # One-shot prompt inside a named container (started if stopped, session kept)
 pia ask myproj Summarize the open tasks
 
@@ -207,7 +210,8 @@ URL-history options (`pia urls`):
 - `pia sh` (alias `pia shell`) opens `/bin/bash` in a *running* container for manual work; it uses a real TTY when you have one, and when `NAME` is omitted it picks the only running agent container (otherwise it asks for a name)
 - `pia monitor` reads the same "only running container" fallback as `pia sh`; it ends by itself if the container goes away, and it stops the capture inside the container when it ends — by Ctrl-C or otherwise (the URL logger that backs `pia urls` is deliberately *not* stopped — it runs for the container's whole life). It charts on a terminal and prints lines when piped, so `pia monitor proj > log.txt` stays readable
 - `pia urls` reads the request log the container's entrypoint keeps from creation onwards; it works any time, for the container's whole life (see [Request History](#request-history-pia-urls))
-- `pia ask` treats its first argument as a container `NAME` only if that container exists; otherwise the whole argument list is the prompt
+- `pia ask` treats its first argument as a container `NAME` only if that container exists. If it doesn't, a lone first argument becomes the prompt of an ephemeral ask, while a first argument followed by more prompt words is reported as a missing container rather than swallowed into the prompt — so quote the prompt (`pia ask "summarize this repo"`) or lead with a name that exists
+- `pia ask -m <dir>` (no `NAME`) mounts `<dir>` as `/workspace` and runs the prompt in it — the one-shot way to ask about a folder. The agent runs as root, so anything it writes there is root-owned on the host. A **named** container's workspace was fixed when it was created, so `-m` there is refused rather than ignored; recreate it with `pia restart <NAME> -m <dir>`
 - `pia remove` (alias `pia rm`) is the only command that removes a running container; `pia clean` removes only stopped ones, and never removes kept (`pia-keep-*`) containers
 - `pia keep` / `pia unkeep` / `pia rename` work on running and stopped containers alike (they only rename, never stop or remove)
 - Sessions are stored inside the container — deleting the container deletes the session

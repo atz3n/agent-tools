@@ -353,11 +353,44 @@ capture_output ask "hello there" --docker-mount
 assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker-mount without -m must refuse"
 assert_output_contains "needs a workspace" "$CAPTURED_OUTPUT" "ask --docker-mount without -m explains why"
 
-# '-m' is meaningless for any other docker mode in 'ask' (the agent's own
-# workspace is fixed at creation) — refuse instead of ignoring it
-capture_output ask "hello there" --docker -m /tmp
-assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker -m must refuse"
-assert_output_contains "only accepted with '--docker-mount'" "$CAPTURED_OUTPUT" "ask -m without dind-mount explains why"
+# '-m' on an ephemeral ask is its /workspace in every docker mode; on a NAMED
+# container the workspace is frozen at creation, so it is refused there instead
+# of being ignored. Mocked docker: the shim records the 'docker run' arguments.
+DM_SHIM_DIR="$(mktemp -d)"
+DM_WS="$(mktemp -d)"
+cat > "$DM_SHIM_DIR/docker" <<DM_SHIM
+#!/bin/bash
+echo "docker \$*" >> "$DM_SHIM_DIR/calls"
+case "\$1" in
+    image) exit 0 ;;
+    run)   echo "mockid-dm"; exit 0 ;;
+    container)
+        if printf '%s\n' "\$@" | grep -q 'State.Running'; then echo true
+        elif printf '%s\n' "\$@" | grep -q '{{.Id}}'; then echo "mockid-dm"
+        elif [ -e "$DM_SHIM_DIR/preexists" ]; then exit 0
+        else exit 1
+        fi ;;
+esac
+exit 0
+DM_SHIM
+chmod +x "$DM_SHIM_DIR/docker"
+
+PATH="$DM_SHIM_DIR:$PATH" timeout "$CAPTURE_TIMEOUT" bash "$AGENTS" ask "hello" -m "$DM_WS" < /dev/null > /dev/null 2>&1
+DM_RUNLINE=$(grep -m1 'docker run' "$DM_SHIM_DIR/calls" 2>/dev/null || true)
+assert_output_contains "$(cd "$DM_WS" && pwd):/workspace" "$DM_RUNLINE" "ask -m mounts the workspace into the ephemeral container"
+
+: > "$DM_SHIM_DIR/preexists"
+DM_OUT=$(PATH="$DM_SHIM_DIR:$PATH" timeout "$CAPTURE_TIMEOUT" bash "$AGENTS" ask dm-named "hello" -m "$DM_WS" < /dev/null 2>&1)
+assert_output_contains "already has its own workspace" "$DM_OUT" "ask -m on a named container refuses"
+
+# A bad '-m' must stop the command before it reaches docker: build_docker_args
+# runs in a process substitution, so its own exit cannot stop the caller.
+rm -f "$DM_SHIM_DIR/preexists"
+: > "$DM_SHIM_DIR/calls"
+DM_OUT=$(PATH="$DM_SHIM_DIR:$PATH" timeout "$CAPTURE_TIMEOUT" bash "$AGENTS" ask "hello" -m "$DM_SHIM_DIR/no-such-dir" < /dev/null 2>&1)
+assert_output_contains "does not exist" "$DM_OUT" "ask -m with a missing directory is reported"
+assert_output_not_contains "no docker call before the directory check" "docker run" "$(cat "$DM_SHIM_DIR/calls")"
+rm -rf "$DM_SHIM_DIR" "$DM_WS"
 
 fi  # should_run_section general
 

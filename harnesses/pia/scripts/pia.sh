@@ -78,6 +78,7 @@ set -euo pipefail
 #   pia run proj --docker    # Start with a throwaway sibling Docker daemon
 #   pia run proj -m . --docker-mount  # ... and the daemon sees the workspace
 #   pia create proj -m /path # Create stopped container for a later 'pia ask'
+#   pia ask -m . What TODOs are in this repo?  # One-shot prompt on a folder
 #   pia --debug run proj     # Show debug output (global flag)
 #   pia list                   # List all containers
 #   pia stop my-project        # Stop named container
@@ -374,6 +375,7 @@ Examples:
   $(basename "$0") urls                    # What has the only running container called?
   $(basename "$0") urls proj --all         # Every logged request of 'proj', in order
   $(basename "$0") ask my-project List the open tasks   # One-shot pi prompt
+  $(basename "$0") ask -m . What TODOs are in this repo? # ... on a folder (ephemeral)
   $(basename "$0") keep my-project         # Protect from 'pia clean' (→ pia-keep-my-project)
   $(basename "$0") keep zzz my-session     # Keep with explicit name (→ pia-keep-my-session)
   $(basename "$0") unkeep my-project       # Remove protection (→ pia-my-project)
@@ -3300,8 +3302,8 @@ cmd_ask() {
     local ask_docker_mode=""
     local ask_mount=""
 
-    # build_docker_args reads these globals; 'ask' takes no ssh flag and no
-    # '-m' except for an ephemeral '--docker-mount' session.
+    # build_docker_args reads these globals; 'ask' takes no ssh flag, and its
+    # '-m' applies to an ephemeral container only.
     # --docker IS accepted, but only with the SAFE modes: '--docker-host' is
     # refused below — an unattended session must never hold a host-root-equivalent
     # credential nobody is watching.
@@ -3317,7 +3319,10 @@ cmd_ask() {
                 echo "Run a one-shot non-interactive pi prompt (pi --print)."
                 echo ""
                 echo "The first argument is the container NAME only if such a"
-                echo "container exists; otherwise all arguments form the prompt."
+                echo "container exists. If it does not: a lone first argument is"
+                echo "the prompt of an ephemeral ask, and one followed by more"
+                echo "prompt words is reported as a missing container rather than"
+                echo "swallowed into the prompt — so quote the prompt."
                 echo "With NAME the prompt runs inside that container; if it is"
                 echo "stopped it is started and stopped again afterwards."
                 echo "Without NAME an ephemeral container is created and removed."
@@ -3327,8 +3332,9 @@ cmd_ask() {
                 echo "                  Docker daemon (same isolation as 'pia run --docker')"
                 echo "  --docker-mount  ... and (ephemeral asks only) let that daemon"
                 echo "                  see the '-m' workspace, so nested bind mounts work"
-                echo "  -m, --mount <dir>  Workspace for an ephemeral '--docker-mount'"
-                echo "                  ask; a named container already has its own"
+                echo "  -m, --mount <dir>  Host directory to mount as /workspace in"
+                echo "                  an ephemeral ask; a named container already"
+                echo "                  has its own workspace (recreate it instead)"
                 echo "  --docker-host REFUSED: unattended sessions never get the"
                 echo "                  host Docker socket (host-root-equivalent)"
                 exit 0 ;;
@@ -3399,25 +3405,25 @@ cmd_ask() {
         exit 1
     fi
 
-    # 'dind-mount' is allowed for an unattended ask (unlike 'socket'): the
-    # session writes only into a directory the user explicitly handed it.
-    # An ephemeral ask needs that '-m'; a NAMED container's workspace — and
-    # its daemon's bind — were fixed when it was created, so accepting -m
-    # there would silently do nothing.
+    # A NAMED container's workspace — and its daemon's bind — were fixed when
+    # it was created, so accepting -m there would silently do nothing. An
+    # ephemeral one takes '-m' as its /workspace in every docker mode; for
+    # 'dind-mount' (allowed unattended, unlike 'socket') the same directory
+    # additionally goes to the throwaway daemon, which needs it to resolve
+    # nested bind mounts.
     DIND_WS=""
-    if [ "${DOCKER_MODE:-}" = "dind-mount" ]; then
-        if [ -n "$ephemeral" ]; then
-            MOUNT_DIR="$ask_mount"
-            DIND_WS="$(resolve_dind_workspace)" || exit 1
-            dind_mount_banner "$name" "$DIND_WS"
-        elif [ -n "$ask_mount" ]; then
-            log_error "Container '${name}' already has its own workspace — '-m' would be ignored."
-            log_error "Recreate it instead: 'pia restart <NAME> -m <dir> --docker-mount'."
-            exit 1
-        fi
-    elif [ -n "$ask_mount" ]; then
-        log_error "Option '-m' is only accepted with '--docker-mount'."
+    if [ -n "$ask_mount" ] && [ -z "$ephemeral" ]; then
+        log_error "Container '${name}' already has its own workspace — '-m' would be ignored."
+        log_error "Recreate it instead: 'pia restart <NAME> -m <dir> --docker-mount'."
         exit 1
+    fi
+    if [ -n "$ask_mount" ]; then
+        MOUNT_DIR="$ask_mount"
+        validate_mount_dir || exit 1
+    fi
+    if [ "${DOCKER_MODE:-}" = "dind-mount" ] && [ -n "$ephemeral" ]; then
+        DIND_WS="$(resolve_dind_workspace)" || exit 1
+        dind_mount_banner "$name" "$DIND_WS"
     fi
 
     # Validate image exists when a container must be created
