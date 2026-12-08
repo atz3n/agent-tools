@@ -10,6 +10,9 @@ services:
       - tasks-server-network
     ports:
       - 127.0.0.1:8088:8088
+      # A container reaches the host at the bridge gateway, where a loopback-only
+      # publish answers nothing. PUBLISH_IP adds that address; unset = loopback.
+      - "${PUBLISH_IP:-127.0.0.1}:8088:8088"
     environment:
       - PROXY_PORT=8088
       - TASKS_DIR=/data/tasks/

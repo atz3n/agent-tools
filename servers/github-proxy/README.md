@@ -104,6 +104,8 @@ The token is read from `./secrets/github-personal-access-token.txt` by the Docke
 
 The proxy binds `0.0.0.0` inside Docker (the compose mapping publishes `127.0.0.1` only). When running the server directly on a host, set `BIND_HOST=127.0.0.1` to keep it localhost-only.
 
+On a Linux Docker Engine a container reaches the host at the bridge gateway, where a loopback-only publish answers nothing (`ECONNREFUSED 172.17.0.1:8086`). Set `PUBLISH_IP` to that gateway — `172.17.0.1` on the default bridge — to publish there **in addition** to loopback; unset, the mapping stays loopback-only.
+
 To rotate the token:
 
 1. Update `./secrets/github-personal-access-token.txt`

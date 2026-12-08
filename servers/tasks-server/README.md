@@ -112,6 +112,8 @@ The web UI is available at `http://localhost:8088/ui`.
 ## Task storage
 
 Tasks are stored under `/data/tasks/` (configurable via `TASKS_DIR` env var). The server binds `0.0.0.0` inside Docker (the compose mapping publishes `127.0.0.1` only); set `BIND_HOST=127.0.0.1` when running directly on a host.
+
+On a Linux Docker Engine a container reaches the host at the bridge gateway, where a loopback-only publish answers nothing (`ECONNREFUSED 172.17.0.1:8088`). Set `PUBLISH_IP` to that gateway — `172.17.0.1` on the default bridge — to publish there **in addition** to loopback; unset, the mapping stays loopback-only.
 File names follow the ``{id:03d}_{title}.md`` pattern (e.g. ``001_fix-login.md``)
 for easy manual discovery.  The directory structure is:
 

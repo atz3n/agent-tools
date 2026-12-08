@@ -58,6 +58,7 @@ echo "some-random-token" > secrets/llm-proxy-token.txt
 | `ALLOWED_MODELS` | _(any)_ | Comma-separated model allowlist for completion bodies — both `/chat/completions` and `/messages` dialects, all routes. Strict: with a non-empty list, a body without a parsable `model` is rejected **400** |
 | `LLM_UPSTREAM_TIMEOUT` | `600` | Upstream read timeout (seconds) — long, for reasoning models |
 | `BIND_HOST` | `0.0.0.0` | Bind address. Inside Docker `0.0.0.0` is required and compose publishes `127.0.0.1` only; set `127.0.0.1` when running directly on a host |
+| `PUBLISH_IP` | _(unset)_ | compose interpolation, not a container var: publish on this host address **as well as** loopback. On a Linux Docker Engine callers in containers dial the bridge gateway (`172.17.0.1`), where a loopback-only publish answers nothing — set it there. Unset keeps the loopback-only mapping |
 
 ## Security posture — open by default (deliberate)
 

@@ -57,6 +57,8 @@ The credentials are stored as individual files in `./secrets/` (`odoo-db.txt`, `
 
 The proxy binds `0.0.0.0` inside Docker (the compose mapping publishes `127.0.0.1` only). When running the server directly on a host, set `BIND_HOST=127.0.0.1` to keep it localhost-only.
 
+On a Linux Docker Engine a container reaches the host at the bridge gateway, where a loopback-only publish answers nothing (`ECONNREFUSED 172.17.0.1:8087`). Set `PUBLISH_IP` to that gateway — `172.17.0.1` on the default bridge — to publish there **in addition** to loopback; unset, the mapping stays loopback-only.
+
 The proxy manages its Odoo login session internally and refreshes it when it expires. The session lifetime defaults to 45 minutes and can be changed via the `ODOO_SESSION_TIMEOUT` environment variable (seconds).
 
 To rotate credentials:

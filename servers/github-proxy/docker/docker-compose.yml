@@ -10,6 +10,9 @@ services:
       - gh-proxy-network
     ports:
       - 127.0.0.1:8086:8086
+      # A container reaches the host at the bridge gateway, where a loopback-only
+      # publish answers nothing. PUBLISH_IP adds that address; unset = loopback.
+      - "${PUBLISH_IP:-127.0.0.1}:8086:8086"
     environment:
       - GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_PERSONAL_ACCESS_TOKEN}
       - PROXY_PORT=8086

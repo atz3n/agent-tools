@@ -81,7 +81,9 @@ All five services use a package-based structure (`github_proxy/`, `odoo_proxy/`,
 ### Docker
 
 - All five services use `python:3.14-alpine` base images.
-- Docker Compose files bind to `127.0.0.1` to avoid exposing ports to the host network.
+- Docker Compose files publish on `127.0.0.1` to avoid exposing ports to the host
+  network. `PUBLISH_IP` (compose interpolation) adds the docker bridge gateway as a
+  second publish, for callers running in containers on a Linux Docker Engine.
 - Build scripts use `docker compose -p <project-name>` for project-scoped container naming.
 - Each server has scripts for: `build-docker.sh`, `run-docker.sh`, `pause-docker.sh` (compose `stop` — stops without removing), `stop-docker.sh`, `lint-project.sh`, `test-project.sh`, `coverage-project.sh`, `clean-project.sh`.
 

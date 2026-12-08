@@ -13,6 +13,10 @@ services:
     # "read and send mail as you" to the network.
     ports:
       - 127.0.0.1:8090:8090
+      # PUBLISH_IP is the deliberate exception: the bridge gateway exposes this
+      # service to every container on the host (never to the network). Set it
+      # only for agents running in containers, and keep ALLOWED_SENDERS tight.
+      - "${PUBLISH_IP:-127.0.0.1}:8090:8090"
     environment:
       - PROXY_PORT=8090
       - THUNDERBIRD_PROXY_TOKEN=${THUNDERBIRD_PROXY_TOKEN:-}

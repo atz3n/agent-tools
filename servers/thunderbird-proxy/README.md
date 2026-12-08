@@ -231,6 +231,7 @@ curl -s -H "$AUTH" -X DELETE localhost:8090/folders/<folderId>
 |-----|---------|---------|
 | `PROXY_PORT` | `8090` | listen port |
 | `BIND_HOST` | `0.0.0.0` (Docker) | set `127.0.0.1` when running on a host |
+| `PUBLISH_IP` | — | compose interpolation, not a container var: publish on this host address **as well as** loopback — the docker bridge gateway (`172.17.0.1`) when callers run in containers on a Linux engine. Exposes the service to every container on the host, so keep `ALLOWED_SENDERS` tight |
 | `THUNDERBIRD_PROXY_TOKEN` | — **required** | agent-face secret; startup exits without it |
 | `THUNDERBIRD_ADDON_TOKEN` | — **required** | add-on-face secret (separate so a leak on one face cannot use the other) |
 | `THUNDERBIRD_ADDON_SECRET` | — **required** | HMAC key for signing add-on-face responses (`X-Proxy-Proof`) |
