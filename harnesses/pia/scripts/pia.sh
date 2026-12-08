@@ -645,6 +645,16 @@ validate_mount_dir() {
     fi
 }
 
+# The name containers use to reach the host's published ports. Docker Desktop
+# ships it; a plain Linux Docker Engine does not, and 'host-gateway' is that
+# engine's own answer. Docker refuses a custom host mapping on a container that
+# shares another's network namespace, so a dind agent gets the entry through
+# the daemon container, whose /etc/hosts it shares.
+host_gateway_args() {
+    echo "--add-host"
+    echo "host.docker.internal:host-gateway"
+}
+
 # Build docker run arguments shared between run and restart
 # Outputs one argument per line for safe reassembly by callers
 build_docker_args() {
@@ -709,6 +719,10 @@ build_docker_args() {
             printf '%s\n' "-e" "DOCKER_HOST=tcp://127.0.0.1:2375"
             ;;
     esac
+
+    if ! dind_mode_active; then
+        host_gateway_args
+    fi
 
     # User environment (-e/--env, repeatable). Specs go to docker verbatim:
     # 'NAME=VALUE' sets it, bare 'NAME' forwards the host's value.
@@ -1065,6 +1079,10 @@ dind_create_args() {
         echo "-v"
         echo "${workspace}:${DIND_WS_TARGET}:rprivate"
     fi
+
+    # The agent shares this netns and therefore this /etc/hosts, so the host
+    # name is stamped here rather than on the agent.
+    host_gateway_args
 
     # Loopback-only and never published; anything in the agent's netns controls
     # THIS daemon — accepted, the agent owns it. DOCKER_TLS_CERTDIR='' plus

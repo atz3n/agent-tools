@@ -646,6 +646,7 @@ install, from a client holding **nothing but the daemon's TCP API**:
 | `ssh-add -l` in the container: `Error connecting to agent: Connection refused`, but `/tmp/ssh-agent.sock` exists | The mount holds the socket inode from creation time and the agent behind it is gone. `pia restart NAME --ssh` re-binds it (conversation carried over, container filesystem reset) — and only if the host agent is alive: check `SSH_AUTH_SOCK=$SSH_AUTH_SOCK ssh-add -l` on the host first |
 | `pia` warns `No ssh-agent answers <path>` | The host `SSH_AUTH_SOCK` points at a leftover socket file (previous ssh session, reloaded remote window, restarted agent). Start/reconnect an agent, or point `SSH_AUTH_SOCK` at the live one, then `pia restart NAME --ssh` |
 | `run NAME --ssh` warns `--ssh cannot be applied to it` | The container was created without the socket and Docker cannot add a mount afterwards. `pia restart NAME --ssh` re-creates it with one |
+| A **nested** container cannot resolve `host.docker.internal` | The agent gets the name from its daemon container's `/etc/hosts`, which nested containers do not inherit, and there `host-gateway` is the nested bridge, not the host. Pass the host address to the nested run yourself |
 
 ---
 

@@ -496,6 +496,20 @@ Caveats:
 - **llm-proxy must be up.** With the extension pointing at
   `host.docker.internal:8089`, a stopped proxy means every model fails —
   `servers/llm-proxy/scripts/run-docker.sh`.
+- **`host.docker.internal` on a Linux Docker Engine.** The name is a Docker
+  Desktop convenience; a plain Linux engine has no such entry, and every model
+  failing with `EAI_AGAIN host.docker.internal` is that missing name. `pia`
+  therefore adds `--add-host=host.docker.internal:host-gateway` to the agent
+  container, and for `--docker` modes to the daemon container instead — the
+  agent shares that netns and its `/etc/hosts`, and Docker refuses the mapping
+  on a container that joins another's namespace. Two consequences: the entry is
+  written at creation, so agents created before it existed must be recreated
+  (`pia rm` + `pia run`, or any `pia restart` that changes a creation-time
+  flag); and `host-gateway` is the bridge's gateway address, so the proxy has
+  to answer there — a service published only as `127.0.0.1:8089:8089` is
+  reachable through the name on Desktop (where it forwards to host localhost)
+  but not on a Linux engine. Publish it on the gateway address, or pass
+  `LLM_PROXY_URL` with an address the container can reach.
 - **Default model**: to make OpenRouter the default instead of the local
   `mlx-serve` model, set `defaultProvider`/`defaultModel` in
   `configs/settings.json` and rebuild the image — or just pick with `/model`

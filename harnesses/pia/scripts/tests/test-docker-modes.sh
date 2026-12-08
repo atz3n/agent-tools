@@ -50,6 +50,7 @@ eval "$(sed -n '/^harden_dind_toolchain()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^detect_dind_runtime()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^wait_dind_ready()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_create_args()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^host_gateway_args/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^start_dind_sibling()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
@@ -204,6 +205,14 @@ if echo "$DM_ARGS_WS" | grep -qxF "PIA_GUARD_WS=${DIND_WS_TARGET}" && \
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: PIA_GUARD_WS whitelist env wiring changed"; FAIL=$((FAIL + 1))
 fi
+# The host name is stamped on the DAEMON: the agent shares this netns and
+# therefore this /etc/hosts, and Docker refuses the mapping on the agent itself.
+if echo "$DM_ARGS_NO_WS" | grep -qxF -- "--add-host" && \
+   echo "$DM_ARGS_NO_WS" | grep -qxF "host.docker.internal:host-gateway"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind daemon carries host-gateway for the agent's netns"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind daemon args missing host-gateway (got '$DM_ARGS_NO_WS')"; FAIL=$((FAIL + 1))
+fi
 # runc fallback must be exactly '--privileged' (docs/docker.md: an
 # enumerated-caps config starts no nested container on plain runc), and it
 # still must not leak a workspace unless dind-mount asked for one.
@@ -300,6 +309,13 @@ if echo "$result" | grep -qxF -- "--net" && echo "$result" | grep -qxF "containe
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind mode args (got '$result')"; FAIL=$((FAIL + 1))
 fi
+# Docker rejects '--add-host' together with a shared netns, so the agent must
+# not get it — the entry reaches it through the daemon's /etc/hosts.
+if ! echo "$result" | grep -qF -- "--add-host"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind agent carries no --add-host (daemon's netns does)"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind agent got --add-host, which Docker refuses with '--net container'"; FAIL=$((FAIL + 1))
+fi
 
 # dind-mount AGENT args are identical to dind (the extra bind goes to the
 # DAEMON, never to the agent) — plus its own /workspace mount from -m
@@ -325,6 +341,23 @@ if ! echo "$result" | grep -qF "container:pia-plain${DIND_SUFFIX}" && ! echo "$r
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: plain mode leaked docker args (got '$result')"; FAIL=$((FAIL + 1))
 fi
+
+# An agent with its own netns carries the host name itself, so the LLM proxy
+# and every other published port resolve on a plain Linux Docker Engine.
+if echo "$result" | grep -qxF -- "--add-host" && \
+   echo "$result" | grep -qxF "host.docker.internal:host-gateway"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: agent with its own netns gets host.docker.internal"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: agent args missing host-gateway (got '$result')"; FAIL=$((FAIL + 1))
+fi
+DOCKER_MODE="socket"
+result=$(build_docker_args "pia-plain" 2>/dev/null)
+if echo "$result" | grep -qxF "host.docker.internal:host-gateway"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: socket mode keeps the host name"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: socket mode lost the host name (got '$result')"; FAIL=$((FAIL + 1))
+fi
+DOCKER_MODE=""
 
 # pia ask refuses --docker-host with an explanatory error (parse-time,
 # no docker needed) and likewise an unknown mode
