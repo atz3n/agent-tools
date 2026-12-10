@@ -2,6 +2,7 @@ run.sh
 review.md
 **/secrets/*
 !**/secrets/.gitkeep
+.env
 .qwen
 __pycache__
 .ruff_cache
