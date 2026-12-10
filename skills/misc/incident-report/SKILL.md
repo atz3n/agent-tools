@@ -1,7 +1,7 @@
 ---
 disable-model-invocation: true
 name: incident-report
-description: Write a thorough, evidence-first incident report (post-mortem) for an outage, silent failure, degraded service, or misconfiguration — with a TLDR and an ELI5 section up top, then timeline, log/table-backed evidence, root cause with contributing factors and ruled-out hypotheses, quantified impact, and concrete remediation. Use when asked to write an incident report, post-mortem, post-incident review, or to document an outage/bug that already happened. Pass a short description of the incident and/or paths to logs as argument.
+description: Write a thorough, evidence-first incident report (post-mortem) for an outage, silent failure, degraded service, or misconfiguration — a compact Brief up top, then a collapsible Full audit section (summary, timeline, log/table-backed evidence, root cause with contributing factors and ruled-out hypotheses, quantified impact, applied mitigations with coverage gaps, diagnosis playbook) written for humans *and* for agents continuing the work in fresh sessions. Use when asked to write an incident report, post-mortem, post-incident review, or to document an outage/bug that already happened. Pass a short description of the incident and/or paths to logs as argument.
 ---
 
 # Incident Report
@@ -29,9 +29,21 @@ the same class of problem returns.
 5. **Erratum discipline.** If a correction arrives after writing, add an inline
    `**Erratum (date):**` at the affected claim — don't silently rewrite history.
 6. **Report only.** Do not fix, deploy, or "quick patch" anything during the report. Fixes are
-   proposed in the Remediation section and executed as separate, requested tasks. Reading logs,
+   separate, explicitly requested tasks — the report records their results, never prescribes
+   them (Rule 7). Reading logs,
    manifests, git history and running read-only diagnostics is in scope. Actions already taken
    by others *are* reported — under "Actions taken".
+7. **Record, don't plan.** The report contains **no TODO checkboxes, no open-item lists and no
+   forward-looking fix plans** — it is never someone's task tracker, and it never prescribes
+   what a future session should do (that session reasons from the root cause and contributing
+   factors itself). Mitigations are recorded **as facts only**: what was applied when and how it
+   was verified, which approaches were considered and rejected (with the reason), and which
+   failure paths remain uncovered. Follow-up work and adjacent findings are filed as
+   **separate issues**, and the report may link to them — never absorb them.
+8. **Write for the next reader — human or agent.** The Full audit is routinely picked up by an
+   agent in a fresh session: it must be re-derivable and machine-actionable (exact commands,
+   log lines, paths, thresholds). No pedagogy for readers who will never appear (no analogies,
+   no "imagine a phone call"), no moralizing — facts, mechanisms, and traps only.
 
 ## Phase 0 — Intake
 
@@ -62,7 +74,8 @@ Collect until each bullet is answered or explicitly marked unknown:
 - **Derive numbers with reproducible commands** (line-shape histograms, per-hour stats, latency percentiles, counts of error signatures). Keep the commands for the appendix.
 - **Correlate independent sources**: two components failing in the same second points downstream; a "healthy" server log during a client outage is itself a finding.
 - **Silence is data**: zero errors logged during an outage is a headline finding, not an absence of one.
-- **Ask "why now?"** whenever something broke "suddenly" after existing unnoticed: distinguish a *crash* (something changed at time T) from a *growth cliff* (a slow drift — data volume, traffic, config drift — crossed a threshold, e.g. a query that always full-scanned finally exceeded a 10 s timeout).
+- **Ask "why now?"** whenever something broke "suddenly" after existing unnoticed: distinguish a *crash* (something changed at time T) from a *growth cliff* (a slow drift — data volume, traffic, config drift — crossed a threshold, e.g. a query that always full-scanned finally exceeded a 10 s timeout). A **round-number onset (exactly 15:00:00Z) smells like a schedule** — someone's cron, ours or a vendor's.
+- **Search the web for the incident before calling anything unconfirmable.** Run the most distinctive artifacts through a search engine — the exact error string in quotes, tool+version, symptom pattern — and read what comes back: known bugs, CVEs, release-note changes, upstream announcements, other people's post-mortems. A two-minute search routinely confirms or kills hypotheses that log archaeology would take an hour to bound. Prefer search engines and site indexes over guessed URLs — a 404 on one plausible path is a data point, not evidence of absence. Record the searches/fetches (query, URL, result) like any other evidence.
 - **Compare environments**: if the same defect is harmless elsewhere, explain *why* (different event rhythm, different scale, a self-healing path). "Why dev worked with the identical bug" is a finding, not a footnote.
 - **Check the tooling's own traps**: verification commands that exit 0 while lying, status fields that look healthy while broken, version changes that renamed the field you're grepping. Record these as gotchas.
 
@@ -81,86 +94,85 @@ Add modifiers where true: *silent* (no error, no alert), *undetected for X h*, *
 **Report tiers** — match the report to the incident, don't inflate a simple one:
 
 - **Full** (default for SEV 1–2, or any incident with multi-source evidence): every section below.
-- **Short** (SEV 3, or confirmed single-cause fixes — a latent defect, a missing index, one bad manifest): header block (Date, Symptom, Status, Related), *TLDR*, *Root cause (confirmed)* with evidence bullets, *Fix* (executable, with the exact commands/SQL), *Next steps* (checkboxes), *Debugging notes for the next session*. Skip ELI5 only if the user asks; skip evidence sections rather than pad them.
+- **Short** (SEV 3, or confirmed single-cause fixes — a latent defect, a missing index, one bad manifest): header block (Date, Symptom, Status, Related), *TLDR*, *Root cause (confirmed)* with evidence bullets, *Fix* (the confirmed fix as fact, with the exact commands/SQL and run-now caveats), *Next steps* (numbered, never checkboxes), *Debugging notes for the next session*. Skip evidence sections rather than pad them.
 
 ## Phase 3 — Write
 
 Use `template.md` (same folder) as the section skeleton for the full tier. Section order
-matters: TLDR and ELI5 come **first** so a reader gets value in 30 seconds; the evidence
-deep-dive serves auditors later.
+matters: a **Brief** comes first so a reader gets value in 30 seconds; the **Full audit**
+(everything else, summary included) serves auditors and is collapsed by default.
+
+## Delivery shape: Brief + Full audit
+
+Every full-tier report has exactly two layers:
+
+1. **Brief** — the whole story for a human skimming the issue list. Hard budget:
+   **≤ 30 lines / ≤ 2 KB**. Bullets only — no prose paragraphs, **no log excerpts, no
+   commands, no code blocks** (reference evidence: "journal shows the unit reaped as
+   `Deactivated successfully` in 203 ms", never quote the journal). Contents:
+   *What happened* (3–5 bullets with the key numbers embedded), *Detection* (1–2 bullets),
+   *Fix* (dated facts for what was applied + one factual statement of what remains uncovered —
+   no proposals, no checkboxes, no open-item list).
+   The Brief may not contain anything the Full audit does not prove.
+2. **Full audit** — everything below (summary, timeline, evidence, root cause,
+   impact, mitigations & coverage gaps, playbook, appendix) under `## Full audit`, wrapped in
+   `<details><summary>Full audit — evidence, timeline, ruled-out, playbook, appendix</summary>`
+   …`</details>` so the report opens as the Brief. The audit's rigor is unchanged by
+   this: all Cardinal Rules apply inside it, verbatim.
+
+The metadata table stays above both layers (it is the 8-row identity of the incident).
+The short tier is already Brief-sized: it skips the Brief/Full-audit split and stays as-is.
 
 Writing rules per section:
 
 - **Header/metadata block**: Service, Manifests, Backend, Evidence (files + sizes/line counts),
   Failure time, Duration/still-unhealthy-at, Detection, Restart count, Severity, Timezone note.
   For the short tier: Date, Symptom (verbatim error string), Status, Related incidents/commits.
+- **Brief** (full tier, first section after the metadata table): see "Delivery shape" above.
+  Write it **last**, from the finished audit, so it is a true projection of it — then cut until
+  it fits the budget. A CTO reading only metadata + Brief must not be misled.
 - **Title**: `Incident: <system> <what went wrong> for <duration> (<qualifiers>)` — e.g.
   *"Incident: ingest connector stalled for 17.5 h (silent, both replicas)"*.
   A title may not contain a conclusion the body doesn't prove.
-- **TLDR** (≤ 6 sentences, no jargon beyond the system's name): what broke, since when, why
-  (mechanism in one clause), what it cost, whether it self-healed, and the single most important
-  fix. A CTO reading only this must not be misled.
-- **ELI5**: explain the incident to a smart person with zero context — no unexplained acronyms,
-  no file paths. Use an analogy that preserves the actual mechanism; an analogy that hides the
-  mechanism is worse than none. 1–2 short paragraphs, and end with the one-sentence moral
-  ("what we're doing so it can't happen again").
-
-  **Worked example** — mechanism: *a client's TCP connection to its database was silently cut by
-  a network device; the client had no timeouts, so every request queued forever behind the dead
-  connection, with no errors logged.*
-
-  > ❌ Bad TLDR: "There was a database problem that made the app stop working. It took a long
-  > time to find and we fixed it by adding a timeout. Monitoring will also be improved."
-  > — vague ("a problem"), no duration, no cost, doesn't say it was silent, no real fix named.
-
-  > ✅ Good TLDR: "From 20:35 UTC on Nov 3 until 14:20 the next day (**17 h 45 min**), both
-  > replicas of the ingest connector completed **zero** requests to the database — no errors, no
-  > restarts, no alerts. The database itself stayed up: the connectors' long-lived connections
-  > had been silently cut by a network device, and because the client had no query timeout and
-  > no keepalive, every later request queued forever behind a dead connection. Ingest wrote
-  > ~2 MB/h instead of ~920 MB/h; requests that finally 'succeeded' after 16 h returned HTTP 200
-  > with nothing written. The single most important fix: query timeouts + TCP keepalive on the
-  > DB pool, so a dead socket errors in seconds instead of hanging forever."
-  > — every number is in the body with evidence; the mechanism fits in one clause.
-
-  > ❌ Bad ELI5: "The pg pool's sockets went half-open because conntrack evicted the entry, and
-  > with connectionTimeoutMillis 0 the promises never settled." — that's the report, not the ELI5.
-
-  > ✅ Good ELI5: "The app talks to its database like a phone call. On the evening of Nov 3,
-  > the phone line was cut without anyone saying goodbye: the app's phone still 'thinks' the
-  > call is connected, so it just holds the receiver and waits — and every new message queues
-  > silently behind it. Because the app never noticed, it never complained and never redialed,
-  > and for almost 18 hours nothing was saved, although some messages were stamped 'done'. The
-  > fix is to hang up and raise an alarm when the other side hasn't answered in a few seconds.
-  > **The moral:** nothing may wait forever — with timeouts everywhere, failures show up in
-  > seconds instead of vanishing for a day." — the phone analogy *is* the half-open-session
-  > mechanism; dropping it (or adding jargon) would hide the cause.
+- **Summary** (first section of the Full audit; ≤ 6 sentences): what broke, since when, why
+  (mechanism in one clause), what it cost, whether it self-healed, and the state as of writing
+  (fixed / mitigated / still broken — as fact). It may repeat the Brief but must *add* what the
+  Brief omits by design: the evidence-adjacent specifics (package versions, counts, decisive log
+  strings). Nothing the body disproves.
 - **Evidence sections** (one per independent source): tables for distributions/timelines,
   verbatim log excerpts for the pivotal moments (mark them with comments like `<- LAST completed request, ever`),
   and a one-line bold takeaway per subsection stating what this source proves.
 - **Root cause**: primary mechanism first (with its evidence links, e.g. "§5.4"), then a
-  *Contributing factors* table (`C1…Cn` — things that turned one failure into a long/silent one),
-  then *Ruled out* with the falsifying observation for each.
+  *Contributing factors* table (`C1…Cn` — things that turned one failure into a long/silent one;
+  these *imply* the fix space — do not spell fixes out), then *Ruled out* with the falsifying
+  observation for each. If mitigation approaches were considered and discarded during the
+  investigation, record each with its falsifying reason — the next session must not re-derive
+  dead ends.
 - **Impact**: throughput before → after, data lost (known minimum + estimated real figure,
   clearly separated), and where it failed to surface.
 - **Actions taken** (if anyone already did something during/before the report — restarts,
   reboots, restored configs): what, when, result, and side effects. Reporting actions ≠
-  endorsing them; anything still contested stays in Remediation.
-- **Remediation**: grouped by area (application / infrastructure / network / observability),
-  concrete enough to execute — config snippets, probe YAML, exact alert rules with the threshold
-  and *when they would have fired* ("fires at 20:36 on Nov 3").
+  endorsing them; contested effects go under Root cause or Open questions.
+- **Mitigations & coverage gaps** *(facts only, no plan)*: mitigations **applied** (what, when,
+  how verified — "drop-in applied fleet-wide 2026-12-10, verified via `systemctl show`"), and
+  **coverage gaps** stated as mechanism limits tied to their evidence: "`Restart=always` covers
+  process death only — an nginx master alive but not proxying is caught by nothing; a 30 s
+  blackbox TCP probe on 27020 would have fired at 2026-12-04 07:01". Never "we should …".
 - **Open questions / next diagnostics**: numbered, each with the command or data source that
-  would answer it.
+  would answer it. These are *questions for the reader's investigation*, never a task list.
 - **Diagnosis playbook for this class of problem** (include when the incident exposes a
   *reusable* failure pattern — status that lies, a swallowed update, a silent collision): an
   ordered list of read-only checks, each with the exact command and how to read its output
   ("X present in A but absent from B = the update was swallowed"). Write it so the next
   occurrence can be diagnosed by copy-paste, and say what the *decisive* check is.
-- **Follow-ups**: checkbox list (`- [ ]`) — actionable items, including adjacent findings.
-- **Lessons / gotchas learned**: short bullets — process lessons ("never trust a verification
-  command whose exit code you haven't proven"), tooling traps (commands that exit 0 while
-  failing, renamed status fields), and environment quirks worth remembering. Write for *the
-  next session at the keyboard*.
+- **Adjacent findings**: plain bullets for what the investigation stumbled on (exposed ports,
+  dead upstreams, missing probes) — each one gets **its own issue** when acted upon; the report
+  records and links, it does not track. No checkboxes.
+- **Gotchas & traps**: short factual bullets — things the next reader (human or agent) will
+  otherwise trip over: commands that exit 0 while lying, status fields that look healthy while
+  broken, renamed fields, log/retention limits, clock or topology quirks (e.g. "these 7 DNS
+  names are one machine"). Each entry = the trap + how to see through it. No process morals,
+  no advice about people.
 - **Appendix**: the derivation commands, field indices, and caveats (e.g. log timestamp granularity).
 
 ## Phase 4 — Self-audit before delivering
@@ -168,20 +180,23 @@ Writing rules per section:
 Re-read the draft and check:
 
 1. Every number traces to a quoted source or a listed command; spot-check three.
-2. TLDR contains nothing the body disproves; ELI5 contains no unexplained jargon and its
-   analogy preserves the mechanism.
+2. Summary contains nothing the body disproves and adds specifics beyond the Brief.
 3. Root cause mechanism explains *all* observed signatures (including the weird ones — the
    report must account for its own anomalies, e.g. false 200s in milliseconds).
 4. No claim stronger than its evidence ("proves" vs "consistent with").
 5. Severity matches the table; duration arithmetic is right; tier matches the material (no
    ten-section report for a missing index, no three-line report for a silent 17 h outage).
-6. Every remediation item maps to a named cause or contributing factor.
+6. Every stated coverage gap and rejected mitigation maps to a named cause or contributing
+   factor; no "should" statements anywhere.
+7. Brief: every bullet traces to a Full audit section; contains no command, log excerpt,
+   code block, or checkbox; fits ≤ 30 lines / ≤ 2 KB; contains nothing the audit does not prove.
+8. Nowhere in the report: TODO checkboxes or open-item lists (Cardinal Rule 7).
 
 ## Phase 5 — Deliver
 
 - **Default**: write the report to `incident-<short-slug>.md` in the current project and
-  summarize the TLDR in chat.
+  summarize the Brief in chat.
 - **File as issue** (when asked): file against the user's incidents repository via the GitHub
   proxy on `localhost:8086`, following the `github-manage-issues` skill, with label `incident`
-  and the report as the body. If the proxy is not reachable, hand the user the markdown file
-  and say how to file it.
+  and the report as the body — metadata table + Brief visible, Full audit inside `<details>`.
+  If the proxy is not reachable, hand the user the markdown file and say how to file it.
