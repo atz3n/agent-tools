@@ -10,6 +10,8 @@
 echo ""
 echo -e "${YELLOW}=== SECTION: Docker modes ===${NC}"
 
+REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+
 # Extract the functions under test (same pattern as test-functions.sh)
 eval "$(sed -n '/^log_info()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^log_warn()/,/^}/p' "$AGENTS")"
@@ -57,6 +59,10 @@ eval "$(sed -n '/^pia_network_members()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^ensure_pia_network()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^check_pia_network()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^doctor_fix_network()/,/^}/p' "$AGENTS")"
+eval "$(grep '^DOCTOR_INFERENCE_NAME=' "$AGENTS")"
+eval "$(sed -n '/^doctor_finding()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^container_on_network()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^doctor_network()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_fence_present()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^apply_dind_fence()/,/^}/p' "$AGENTS")"
@@ -407,6 +413,181 @@ unset -f pia_network_subnet pia_network_members
 eval "$(sed -n '/^pia_network_subnet()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^pia_network_members()/,/^}/p' "$AGENTS")"
 eval "$(grep '^NETWORK_SUBNET=' "$AGENTS")"
+
+# 'pia doctor' is the detail sink: every finding names its object and its
+# repair, and a healthy report says so with nothing to repair. Docker is
+# stubbed here — the live network and the containers on it are never read.
+QA_DOCTOR_DAEMONS=""; QA_DOCTOR_MODE="default"; QA_DOCTOR_ON_NETWORK="yes"
+docker() {
+    case "$1" in
+        ps) echo "$QA_DOCTOR_DAEMONS" ;;
+        container)
+            case "$*" in
+                *NetworkMode*) echo "$QA_DOCTOR_MODE" ;;
+                *) [ "$QA_DOCTOR_ON_NETWORK" = "yes" ] && echo "yes" ;;
+            esac ;;
+    esac
+}
+pia_network_subnet() { echo "$NETWORK_SUBNET"; }
+pia_network_members() { echo "$DOCTOR_INFERENCE_NAME llm-proxy "; }
+dind_fence_present() { return 0; }
+pia_ps() { printf 'id1\tpia-good-1\n'; }
+DOCTOR_FINDINGS=0
+capture_fn doctor_network
+if [ "$DOCTOR_FINDINGS" -eq 0 ] && [ -z "$CAPTURED_OUTPUT" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'doctor' reports nothing when the topology is right"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: healthy doctor report (findings=$DOCTOR_FINDINGS out='$CAPTURED_OUTPUT')"; FAIL=$((FAIL + 1))
+fi
+
+# A --docker agent has no endpoints of its own — it shares the daemon's
+# namespace — so its membership is the daemon's, and a healthy session of that
+# kind must produce no finding at all. Its repair ('pia rm') would otherwise
+# delete a working container on a false report.
+QA_DOCTOR_MODE="container:9c1f2a3b4c5d"; QA_DOCTOR_ON_NETWORK="yes"
+DOCTOR_FINDINGS=0
+capture_fn doctor_network
+if [ "$DOCTOR_FINDINGS" -eq 0 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: an agent sharing a joined daemon's namespace is on the network"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: shared-namespace agent (findings=$DOCTOR_FINDINGS out='$CAPTURED_OUTPUT')"; FAIL=$((FAIL + 1))
+fi
+QA_DOCTOR_ON_NETWORK=""
+DOCTOR_FINDINGS=0
+capture_fn doctor_network
+assert_output_contains "is not on '${NETWORK_NAME}'" "$CAPTURED_OUTPUT" "the peer's missing membership is still a finding"
+QA_DOCTOR_MODE="default"; QA_DOCTOR_ON_NETWORK="yes"
+
+DOCTOR_FINDINGS=0
+NETWORK_SUBNET="10.253.0.0/16"
+pia_network_subnet() { echo "172.20.0.0/16"; }
+pia_network_members() { echo "some-container "; }
+dind_fence_present() { return 1; }
+QA_DOCTOR_DAEMONS="pia-some-dind"; QA_DOCTOR_MODE="bridge"; QA_DOCTOR_ON_NETWORK=""
+pia_ps() { printf 'id2\tpia-stale-agent\n'; }
+capture_fn doctor_network
+if [ "$DOCTOR_FINDINGS" -eq 4 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'doctor' finds all four broken-topology states"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: doctor findings (got $DOCTOR_FINDINGS, out='$CAPTURED_OUTPUT')"; FAIL=$((FAIL + 1))
+fi
+assert_output_contains "172.20.0.0/16" "$CAPTURED_OUTPUT" "the subnet finding names the observed subnet"
+assert_output_contains "No container named '${DOCTOR_INFERENCE_NAME}'" "$CAPTURED_OUTPUT" "a missing inference route is a finding"
+assert_output_contains "docker network connect ${NETWORK_NAME} ${DOCTOR_INFERENCE_NAME}" "$CAPTURED_OUTPUT" "the detached-service finding names its repair command"
+assert_output_contains "pia-some-dind" "$CAPTURED_OUTPUT" "the unfenced finding names the daemon"
+assert_output_contains "pia-stale-agent" "$CAPTURED_OUTPUT" "the off-network finding names the container"
+
+unset -f pia_network_subnet pia_network_members dind_fence_present docker pia_ps
+eval "$(sed -n '/^pia_network_subnet()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^pia_network_members()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_fence_present()/,/^}/p' "$AGENTS")"
+eval "$(grep '^NETWORK_SUBNET=' "$AGENTS")"
+DOCTOR_FINDINGS=0
+
+# A fence that cannot be installed stops a plain-runc session (an agent would
+# believe its nested tier is fenced while it is not) and only warns where a
+# sandboxed runtime is the boundary in its place.
+install_dind_fence() { return 1; }
+detect_dind_runtime() { echo ""; }
+capture_fn apply_dind_fence pia-some-dind
+assert_exit_code 1 "$CAPTURED_EXIT" "an un-installable fence must refuse on plain runc"
+assert_output_contains "Cannot install the nested-container fence" "$CAPTURED_OUTPUT" "the fence refusal says what failed"
+assert_output_contains "every service" "$CAPTURED_OUTPUT" "the fence refusal names what is exposed"
+detect_dind_runtime() { echo "sysbox-runc"; }
+capture_fn apply_dind_fence pia-some-dind
+assert_exit_code 0 "$CAPTURED_EXIT" "an un-installable fence must not stop a sandboxed runtime"
+assert_output_contains "[WARN]" "$CAPTURED_OUTPUT" "the sandboxed runtime is warned about, not refused"
+unset -f install_dind_fence detect_dind_runtime
+eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^detect_dind_runtime()/,/^}/p' "$AGENTS")"
+
+# The five services publish the host's face only and join the network agents
+# live on. The rendered config is what compose acts on, so it is what is read.
+if docker compose version > /dev/null 2>&1; then
+    for svc in github-proxy odoo-proxy tasks-server llm-proxy thunderbird-proxy; do
+        render="$(env -i PATH="$PATH" docker compose -f "$REPO_ROOT/servers/$svc/docker/docker-compose.yml" config 2>/dev/null)"
+        if echo "$render" | grep -qF 'PUBLISH_IP' \
+           || [ "$(echo "$render" | grep -c 'published:')" != "1" ] \
+           || [ "$(echo "$render" | grep -c 'host_ip: 127.0.0.1')" != "1" ] \
+           || ! echo "$render" | grep -qxF '      pia-network: null' \
+           || ! echo "$render" | grep -qE '^      [a-z-]+-(proxy|server)-network: null' \
+           || ! echo "$render" | awk '/^  pia-network:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/external: true/{ok=1} END{exit !ok}'; then
+            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: '$svc' compose face (one loopback publish, both networks, pia-network external)"; FAIL=$((FAIL + 1))
+        else
+            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: '$svc' publishes loopback once and joins '${NETWORK_NAME}' externally"; PASS=$((PASS + 1))
+        fi
+    done
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${YELLOW}SKIP${NC}: 'docker compose' unavailable — service compose faces not rendered"; PASS=$((PASS + 1))
+fi
+
+# Every skill the image ships resolves a service by the name its compose file
+# pins, on the port that service serves — the host face stays localhost.
+for skill in $(grep -rl '^if \[ -f /\.dockerenv \]' "$REPO_ROOT/skills" --include=SKILL.md | sort); do
+    skill_name="$(basename "$(dirname "$skill")")"
+    pair="$(grep -m1 -o 'PROXY="http://[^":]*:[0-9]*"' "$skill" | sed 's|PROXY="http://||; s|"$||')"
+    svc="${pair%:*}"; port="${pair##*:}"
+    compose="$(grep -rl "container_name: ${svc}\$" "$REPO_ROOT/servers"/*/docker/docker-compose.yml 2>/dev/null | head -1)"
+    if [ -n "$compose" ] && grep -q "127.0.0.1:${port}:${port}" "$compose" \
+       && grep -q "PROXY=\"http://localhost:${port}\"" "$skill"; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: ${skill_name} resolves '${svc}:${port}' on the network"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ${skill_name} container face (got '${svc}:${port}', host face must stay localhost)"; FAIL=$((FAIL + 1))
+    fi
+done
+
+# A skill may name a host address only where it also says which face it is on:
+# outside a probe block, 'localhost:<port>' is a container reading its own loopback.
+host_face_without_probe="$(grep -rl 'localhost:[0-9]' "$REPO_ROOT/skills" --include=SKILL.md 2>/dev/null | sort | \
+    while IFS= read -r f; do grep -q '^if \[ -f /\.dockerenv \]' "$f" || echo "$f"; done)"
+if [ -z "$host_face_without_probe" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: no skill names a host address without a container probe"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: skill names localhost with no probe: $(echo "$host_face_without_probe" | tr '\n' ' ')"; FAIL=$((FAIL + 1))
+fi
+
+# The network name is a contract an operator types. The rename that produced it
+# left one doc behind, and a doc naming another network is a command that fails.
+stale_network_pattern="--network ${NETWORK_NAME%-network}([^-]|\$)"
+stale_network="$(grep -rnE -e "$stale_network_pattern" \
+    "$REPO_ROOT/harnesses" "$REPO_ROOT/servers" "$REPO_ROOT/skills" "$REPO_ROOT/AGENTS.md" "$REPO_ROOT/README.md" 2>/dev/null)"
+if [ -z "$stale_network" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: no doc names a network other than '${NETWORK_NAME}'"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: doc names a network that does not exist: $(echo "$stale_network" | tr '\n' ' ')"; FAIL=$((FAIL + 1))
+fi
+
+# The state an operator reaches most easily is a service detached from the
+# network; the troubleshooting table must carry the command that repairs it.
+if grep -qF -- "docker network connect ${NETWORK_NAME} ${DOCTOR_INFERENCE_NAME}" \
+        "$REPO_ROOT/harnesses/pia/docs/docker.md"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the detached-service remedy is in the troubleshooting table"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: no doc gives the detached-service repair command"; FAIL=$((FAIL + 1))
+fi
+
+# The rootless engine is the topology the suite cannot reach, so the checklist is
+# the artefact its acceptance criterion runs on: exact commands, one per criterion.
+rootless_doc="$(sed -n '/^#### Verifying a rootless host$/,/^## /p' "$REPO_ROOT/harnesses/pia/README.md")"
+rootless_gaps=""
+for marker in 'name=rootless' 'mlx-serve/health' 'example.com' '--docker' 'iptables -S FORWARD' 'doctor fix network'; do
+    echo "$rootless_doc" | grep -qF -- "$marker" || rootless_gaps="${rootless_gaps} ${marker}"
+done
+if [ -z "$rootless_gaps" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the rootless checklist gives a command for every criterion it settles"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: rootless checklist missing${rootless_gaps}"; FAIL=$((FAIL + 1))
+fi
+
+# The fence cuts the fenced CIDR; the services stay reachable off it because each
+# publishes a port, and the doc that tells an operator what the fence protects
+# has to name that reason, not a routability the engine does not offer.
+fence_scope="$(sed -n '/^\*\*What the rule covers/,/^What it is not/p' "$REPO_ROOT/harnesses/pia/docs/docker.md")"
+if echo "$fence_scope" | grep -qiF 'publish'; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the fence's scope paragraph names the publish it depends on"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence scope paragraph (got '${fence_scope}')"; FAIL=$((FAIL + 1))
+fi
 
 # pia ask refuses --docker-host with an explanatory error (parse-time,
 # no docker needed) and likewise an unknown mode
@@ -854,6 +1035,18 @@ if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)"
         TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence rules (got '$NET_RULES')"; FAIL=$((FAIL + 1))
     fi
 
+    # A drop left from a subnet that is no longer configured would keep cutting
+    # something the operator stopped meaning to fence, so re-applying prunes it.
+    docker exec "$NET_SIB" iptables -I FORWARD -d 10.253.99.0/24 -j DROP > /dev/null 2>&1
+    install_dind_fence "$NET_SIB"
+    NET_DROPS="$(docker exec "$NET_SIB" iptables -S FORWARD 2>/dev/null | grep -- '-j DROP')"
+    if [ "$(printf '%s\n' "$NET_DROPS" | grep -c .)" = "1" ] &&
+       printf '%s\n' "$NET_DROPS" | grep -q -- "-d ${NETWORK_SUBNET} "; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: re-applying the fence leaves only the configured subnet's rule"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence after a stale rule (got '$NET_DROPS')"; FAIL=$((FAIL + 1))
+    fi
+
     if docker exec "$NET_SIB" nc -z -w 3 "$NET_SRV_IP" 8099 2>/dev/null; then
         TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the daemon itself still reaches the service network"; PASS=$((PASS + 1))
     else
@@ -866,13 +1059,74 @@ if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)"
         else
             TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: nested container is blocked from '${NETWORK_NAME}'"; PASS=$((PASS + 1))
         fi
+
+        # The rule cuts a CIDR, not the services: a nested container reaches a
+        # service at its own network's address, and the loopback publish is what
+        # makes that address reachable from another bridge — docs/docker.md
+        # section 4.1, where the runtime tier stays the only service boundary.
+        NET_SECOND=""
+        for cand in 172.30.0.0/24 172.31.0.0/24; do
+            if docker network create --subnet "$cand" "pia-test-net-second-$$" > /dev/null 2>&1; then
+                NET_SECOND="pia-test-net-second-$$"; break
+            fi
+        done
+        NET_SRV2="pia-test-net-srv2-$$"
+        register_test_container "$NET_SRV2"
+        docker rm -f "$NET_SRV2" > /dev/null 2>&1
+        docker run -d --name "$NET_SRV2" --network "$NET_SECOND" -p 127.0.0.1::8099 \
+            --entrypoint node "$IMAGE_NAME" \
+            -e 'require("http").createServer((_r,res)=>res.end("pong")).listen(8099)' > /dev/null 2>&1
+        sleep 1
+        NET_SRV2_IP="$(docker container inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NET_SRV2" 2>/dev/null)"
+        if [ -n "$NET_SRV2_IP" ] && \
+           docker exec "$NET_SIB" docker run --rm alpine:3.22 nc -z -w 5 "$NET_SRV2_IP" 8099 > /dev/null 2>&1; then
+            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the fence covers the subnet, not a service reached off it (docs/docker.md section 4.1)"; PASS=$((PASS + 1))
+        else
+            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence scope — a service on another network ('$NET_SRV2_IP') was not reached, so docs/docker.md section 4.1 no longer matches the engine"; FAIL=$((FAIL + 1))
+        fi
+        docker rm -f "$NET_SRV2" > /dev/null 2>&1
+        [ -n "$NET_SECOND" ] && docker network rm "$NET_SECOND" > /dev/null 2>&1
+
+        # A container sharing the daemon's namespace reports no endpoints of its
+        # own, so its membership is the peer's — read against the real engine,
+        # which is what makes 'pia doctor' able to judge a --docker agent.
+        NET_SHARE="pia-test-net-share-$$"
+        NET_PEER_OFF="pia-test-net-peer-off-$$"
+        NET_SHARE_OFF="pia-test-net-share-off-$$"
+        register_test_container "$NET_SHARE"; register_test_container "$NET_PEER_OFF"; register_test_container "$NET_SHARE_OFF"
+        docker rm -f "$NET_SHARE" "$NET_PEER_OFF" "$NET_SHARE_OFF" > /dev/null 2>&1
+        docker create --name "$NET_SHARE" --network "container:$NET_SIB" --entrypoint true "$IMAGE_NAME" > /dev/null 2>&1
+        docker create --name "$NET_PEER_OFF" --network bridge --entrypoint true "$IMAGE_NAME" > /dev/null 2>&1
+        docker create --name "$NET_SHARE_OFF" --network "container:$NET_PEER_OFF" --entrypoint true "$IMAGE_NAME" > /dev/null 2>&1
+        if container_on_network "$NET_SHARE" && ! container_on_network "$NET_SHARE_OFF"; then
+            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a shared namespace is judged by the peer's membership"; PASS=$((PASS + 1))
+        else
+            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: shared-namespace membership on the real engine"; FAIL=$((FAIL + 1))
+        fi
+        docker rm -f "$NET_SHARE" "$NET_PEER_OFF" "$NET_SHARE_OFF" > /dev/null 2>&1
     else
-        TOTAL=$((TOTAL + 1)); echo -e "  ${YELLOW}SKIP${NC}: no network for the nested fence check"; PASS=$((PASS + 1))
+        TOTAL=$((TOTAL + 3)); echo -e "  ${YELLOW}SKIP${NC}: no network for the nested fence checks (3 tests)"; PASS=$((PASS + 3))
     fi
 else
-    TOTAL=$((TOTAL + 3)); echo -e "  ${YELLOW}SKIP${NC}: daemon not available for the fence checks (3 tests)"; PASS=$((PASS + 3))
+    TOTAL=$((TOTAL + 6)); echo -e "  ${YELLOW}SKIP${NC}: daemon not available for the fence checks (6 tests)"; PASS=$((PASS + 6))
 fi
 docker rm -f "$NET_SRV" "$NET_AGENT" "$NET_SIB" > /dev/null 2>&1 || true
+
+# A service's own ensure-line must say why the network could not be made, not
+# just that it failed — the engine's reason is the only actionable part.
+QA_ENSURE_NET="pia-qa-ensure-$$"
+QA_ENSURE_CLASH="pia-qa-clash-$$"
+docker network rm "$QA_ENSURE_NET" "$QA_ENSURE_CLASH" > /dev/null 2>&1
+docker network create --subnet 10.253.66.0/24 "$QA_ENSURE_CLASH" > /dev/null 2>&1
+awk '/^pia_network_out=/{c=3} c&&c--' "$REPO_ROOT/servers/tasks-server/scripts/run-docker.sh" \
+    | sed -e "s/pia-network/$QA_ENSURE_NET/g" -e 's|10\.197\.0\.0/16|10.253.66.0/24|' > "/tmp/pia-qa-ensure-$$"
+QA_ENSURE_OUT="$(bash "/tmp/pia-qa-ensure-$$" 2>&1)"; QA_ENSURE_CODE=$?
+if [ "$QA_ENSURE_CODE" != "0" ] && echo "$QA_ENSURE_OUT" | grep -Eq 'neither created nor inspected: .+'; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a service's ensure-line reports the engine's reason for refusing the network"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ensure-line failure (exit=$QA_ENSURE_CODE out='$QA_ENSURE_OUT')"; FAIL=$((FAIL + 1))
+fi
+rm -f "/tmp/pia-qa-ensure-$$"; docker network rm "$QA_ENSURE_NET" "$QA_ENSURE_CLASH" > /dev/null 2>&1
 
 # 'doctor fix network' rebuilds a wrong-subnet network with its members moved.
 # A throwaway network stands in for the real one: the host's network, and

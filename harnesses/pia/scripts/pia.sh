@@ -684,7 +684,6 @@ ensure_pia_network() {
     if out="$(docker network create --subnet "$NETWORK_SUBNET" "$NETWORK_NAME" 2>&1)"; then
         return 0
     fi
-    # A second creator winning the race a moment ago is the outcome we wanted.
     [ -n "$(pia_network_subnet)" ] && return 0
     log_error "Cannot create network '${NETWORK_NAME}': ${out}"
     return 1
@@ -1185,13 +1184,20 @@ dind_fence_present() {
     docker exec "$1" iptables -C FORWARD -d "$NETWORK_SUBNET" -j DROP > /dev/null 2>&1
 }
 
-# Nested containers get a namespace of their own, so their traffic crosses this
-# chain — while the agent that shares the daemon's namespace never touches it,
-# which is what makes the drop a fence rather than a cut. Rules belong to that
-# namespace and die with it, so every bring-up path re-applies them.
+# Nested traffic crosses the daemon's FORWARD chain; the agent sharing that
+# namespace never does, which is what makes the drop a fence rather than a cut.
+# Rules die with the namespace, so every bring-up re-applies them — and prunes a
+# drop left from a subnet nobody configured. Only rules of exactly this shape,
+# because the chain also carries the nested engine's own rules.
 install_dind_fence() {
-    dind_fence_present "$1" && return 0
-    docker exec "$1" iptables -I FORWARD -d "$NETWORK_SUBNET" -j DROP > /dev/null 2>&1
+    local dind="$1" dest
+    dind_fence_present "$dind" ||
+        docker exec "$dind" iptables -I FORWARD -d "$NETWORK_SUBNET" -j DROP > /dev/null 2>&1
+    for dest in $(docker exec "$dind" iptables -S FORWARD 2>/dev/null | awk '$1=="-A" && $2=="FORWARD" && $3=="-d" && $5=="-j" && $6=="DROP"{print $4}'); do
+        [ "$dest" = "$NETWORK_SUBNET" ] ||
+            docker exec "$dind" iptables -D FORWARD -d "$dest" -j DROP > /dev/null 2>&1
+    done
+    dind_fence_present "$dind"
 }
 
 # The insert needs CAP_NET_ADMIN in the daemon's namespace: the privileged
@@ -3873,13 +3879,25 @@ DOCTOR_FINDINGS=0
 # network is a session that cannot start rather than a detail.
 DOCTOR_INFERENCE_NAME="llm-proxy"
 
+# Whether a container reaches NETWORK_NAME. One sharing another container's
+# namespace has no endpoints of its own — its membership IS the peer's.
+container_on_network() {
+    local name="$1" mode
+    mode="$(docker container inspect -f '{{.HostConfig.NetworkMode}}' "$name" 2>/dev/null)"
+    case "$mode" in
+        container:*) name="${mode#container:}" ;;
+    esac
+    docker container inspect -f '{{with index .NetworkSettings.Networks "'"$NETWORK_NAME"'"}}yes{{end}}' \
+        "$name" 2>/dev/null | grep -qx yes
+}
+
 doctor_finding() {
     log_error "$*"
     DOCTOR_FINDINGS=$((DOCTOR_FINDINGS + 1))
 }
 
 doctor_network() {
-    local observed name networks
+    local observed name
 
     observed="$(pia_network_subnet)"
     if [ -z "$observed" ]; then
@@ -3889,7 +3907,7 @@ doctor_network() {
     fi
 
     if [ -n "$observed" ] && ! pia_network_members | tr ' ' '\n' | grep -qx "$DOCTOR_INFERENCE_NAME"; then
-        doctor_finding "No container named '${DOCTOR_INFERENCE_NAME}' is on '${NETWORK_NAME}' — an agent cannot resolve inference (LLM_PROXY_URL names another)."
+        doctor_finding "No container named '${DOCTOR_INFERENCE_NAME}' is on '${NETWORK_NAME}' — an agent cannot resolve inference: 'docker network connect ${NETWORK_NAME} ${DOCTOR_INFERENCE_NAME}', or servers/llm-proxy/scripts/run-docker.sh if it is not running."
     fi
 
     while IFS= read -r name; do
@@ -3900,11 +3918,8 @@ doctor_network() {
 
     while IFS=$'\t' read -r _ name _; do
         [ -n "$name" ] || continue
-        networks="$(docker container inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$name" 2>/dev/null || true)"
-        case " ${networks} " in
-            *" ${NETWORK_NAME} "*) ;;
-            *) doctor_finding "Container '${name}' is not on '${NETWORK_NAME}' — recreate it: 'pia rm ${name}' then 'pia run ${name} ...'." ;;
-        esac
+        container_on_network "$name" \
+            || doctor_finding "Container '${name}' is not on '${NETWORK_NAME}' — recreate it: 'pia rm ${name}' then 'pia run ${name} ...'."
     done < <(pia_ps --filter status=running)
 }
 
