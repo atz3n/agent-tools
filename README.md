@@ -57,7 +57,7 @@ in [AGENTS.md](AGENTS.md), "Architecture".
 
 ## Agent Skills (`skills/`)
 
-`SKILL.md` files that teach an agent how to use each tool — plain markdown, `curl`-based, no MCP or JSON-RPC needed, and container-aware (`localhost` vs `host.docker.internal` auto-detected).
+`SKILL.md` files that teach an agent how to use each tool — plain markdown, `curl`-based, no MCP or JSON-RPC needed, and container-aware (`localhost` on the host, the service's container name inside a container).
 
 | Feature | Skills |
 |---------|--------|
@@ -88,6 +88,11 @@ pia run myproject -m /path/to/repo
 ```
 
 **Run the proxies** it talks to — each with its own scripts:
+
+The `localhost` URLs are the host's face. A container — every `pia` agent — reaches
+the same services by name on the shared `pia-network`: `http://gh-proxy:8086`,
+`http://odoo-proxy:8087`, `http://tasks-server:8088`, `http://llm-proxy:8089`,
+`http://thunderbird-proxy:8090`.
 
 ```bash
 # github-proxy — needs a PAT in secrets/ first:
