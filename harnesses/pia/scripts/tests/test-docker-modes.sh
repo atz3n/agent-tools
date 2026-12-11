@@ -570,7 +570,7 @@ fi
 # the artefact its acceptance criterion runs on: exact commands, one per criterion.
 rootless_doc="$(sed -n '/^#### Verifying a rootless host$/,/^## /p' "$REPO_ROOT/harnesses/pia/README.md")"
 rootless_gaps=""
-for marker in 'name=rootless' 'mlx-serve/health' 'example.com' '--docker' 'iptables -S FORWARD' 'doctor fix network'; do
+for marker in 'name=rootless' 'openrouter/v1/models' 'example.com' '--docker' 'iptables -S FORWARD' 'doctor fix network'; do
     echo "$rootless_doc" | grep -qF -- "$marker" || rootless_gaps="${rootless_gaps} ${marker}"
 done
 if [ -z "$rootless_gaps" ]; then

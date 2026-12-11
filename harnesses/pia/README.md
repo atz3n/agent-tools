@@ -590,15 +590,18 @@ docker container inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}
 # 2 — AC-2 and AC-3: a plain agent reaches inference by name, and keeps outbound
 harnesses/pia/scripts/pia.sh create qa-rootless
 docker start pia-qa-rootless
+docker exec pia-qa-rootless curl -s -o /dev/null -w '%{http_code}\n' http://llm-proxy:8089/openrouter/v1/models
+                                               # 200 — the route every host with an OpenRouter key serves
 docker exec pia-qa-rootless curl -s -o /dev/null -w '%{http_code}\n' http://llm-proxy:8089/mlx-serve/health
-                                               # 200 — the proxy has no top-level /health
+                                               # 200 with a local model server, 502 without one; either
+                                               # way the proxy answered, which is what is under test
 docker exec pia-qa-rootless curl -s -o /dev/null -w '%{http_code}\n' https://example.com
                                                # 200
 
 # 3 — AC-4: a --docker agent has no namespace of its own, so it inherits the daemon's
 harnesses/pia/scripts/pia.sh create qa-rootless-dk --docker
 docker start pia-qa-rootless-dk-dind && sleep 5 && docker start pia-qa-rootless-dk
-docker exec pia-qa-rootless-dk curl -s -o /dev/null -w '%{http_code}\n' http://llm-proxy:8089/mlx-serve/health
+docker exec pia-qa-rootless-dk curl -s -o /dev/null -w '%{http_code}\n' http://llm-proxy:8089/openrouter/v1/models
                                                # 200
 docker exec pia-qa-rootless-dk-dind docker network inspect bridge \
     -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}'
