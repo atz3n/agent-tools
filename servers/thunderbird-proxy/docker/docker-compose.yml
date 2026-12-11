@@ -1,6 +1,10 @@
 networks:
   thunderbird-proxy-network:
     external: false
+  # Shared with agent containers, which reach this service by its container name.
+  # Created by scripts/run-docker.sh (or by pia); compose never removes it.
+  pia-network:
+    external: true
 services:
   thunderbird-proxy:
     image: thunderbird-proxy
@@ -8,15 +12,13 @@ services:
     restart: unless-stopped
     networks:
       - thunderbird-proxy-network
-    # Loopback-only on purpose: the Thunderbird add-on (host) and local agents
-    # are the only intended callers. Publishing beyond loopback would expose
-    # "read and send mail as you" to the network.
+      - pia-network
+    # Loopback-only to the host's network: the Thunderbird add-on (host) and
+    # local agents are the only callers that can reach it from outside. Every
+    # container on 'pia-network' can reach it by name whatever this publishes — see the
+    # README's trust note.
     ports:
       - 127.0.0.1:8090:8090
-      # PUBLISH_IP is the deliberate exception: the bridge gateway exposes this
-      # service to every container on the host (never to the network). Set it
-      # only for agents running in containers, and keep ALLOWED_SENDERS tight.
-      - "${PUBLISH_IP:-127.0.0.1}:8090:8090"
     environment:
       - PROXY_PORT=8090
       - THUNDERBIRD_PROXY_TOKEN=${THUNDERBIRD_PROXY_TOKEN:-}

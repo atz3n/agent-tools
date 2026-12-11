@@ -16,6 +16,8 @@ info:
 servers:
   - url: http://localhost:8088
     description: Local tasks server
+  - url: http://tasks-server:8088
+    description: From a container on the shared 'pia-network' network
 
 # No authentication — the server is localhost-only by design.
 security: []

@@ -1,6 +1,10 @@
 networks:
   odoo-proxy-network:
     external: false
+  # Shared with agent containers, which reach this service by its container name.
+  # Created by scripts/run-docker.sh (or by pia); compose never removes it.
+  pia-network:
+    external: true
 services:
   odoo-proxy:
     image: odoo-proxy
@@ -8,11 +12,9 @@ services:
     restart: unless-stopped
     networks:
       - odoo-proxy-network
+      - pia-network
     ports:
       - 127.0.0.1:8087:8087
-      # A container reaches the host at the bridge gateway, where a loopback-only
-      # publish answers nothing. PUBLISH_IP adds that address; unset = loopback.
-      - "${PUBLISH_IP:-127.0.0.1}:8087:8087"
     environment:
       - ODOO_DB=${ODOO_DB}
       - ODOO_URL=${ODOO_URL}

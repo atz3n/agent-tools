@@ -1,6 +1,10 @@
 networks:
   llm-proxy-network:
     external: false
+  # Shared with agent containers, which reach this service by its container name.
+  # Created by scripts/run-docker.sh (or by pia); compose never removes it.
+  pia-network:
+    external: true
 services:
   llm-proxy:
     image: llm-proxy
@@ -8,13 +12,12 @@ services:
     restart: unless-stopped
     networks:
       - llm-proxy-network
+      - pia-network
     ports:
       - 127.0.0.1:8089:8089
-      # A container reaches the host at the bridge gateway, where a loopback-only
-      # publish answers nothing. PUBLISH_IP adds that address; unset = loopback.
-      - "${PUBLISH_IP:-127.0.0.1}:8089:8089"
-    # So the mlx-serve route can reach a model server on the host; on a Linux
-    # engine that server must listen on more than loopback for the name to help.
+    # So the mlx-serve route can reach a model server on the host. Under rootless
+    # Docker this name resolves inside a namespace that does not hold the host's
+    # published ports — there the model server must be reachable by address.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:

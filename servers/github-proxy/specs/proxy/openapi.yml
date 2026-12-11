@@ -49,6 +49,8 @@ info:
 servers:
   - url: http://localhost:8086
     description: Local github-proxy (published on 127.0.0.1 by docker compose)
+  - url: http://gh-proxy:8086
+    description: From a container on the shared 'pia-network' network
 
 # No client credential — the proxy injects the PAT into every upstream request.
 security: []

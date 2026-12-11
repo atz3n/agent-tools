@@ -47,6 +47,11 @@ echo "some-random-token" > secrets/llm-proxy-token.txt
 # Proxy is now at http://localhost:8089
 ```
 
+**Addressing.** A container reaches the proxy as `http://llm-proxy:8089` on the shared `pia-network` — that is the name the
+pia image bakes as its inference route; a host caller uses `http://localhost:8089`. The compose `container_name` is the
+address, so renaming it breaks every agent that resolves it. The loopback publish is the host face, never the container
+face. `scripts/run-docker.sh` creates `pia-network` (subnet `10.197.0.0/16`, override with `PIA_NETWORK_SUBNET`) before compose starts.
+
 ## Configuration (env vars)
 
 | Variable | Default | Purpose |
@@ -58,14 +63,14 @@ echo "some-random-token" > secrets/llm-proxy-token.txt
 | `ALLOWED_MODELS` | _(any)_ | Comma-separated model allowlist for completion bodies — both `/chat/completions` and `/messages` dialects, all routes. Strict: with a non-empty list, a body without a parsable `model` is rejected **400** |
 | `LLM_UPSTREAM_TIMEOUT` | `600` | Upstream read timeout (seconds) — long, for reasoning models |
 | `BIND_HOST` | `0.0.0.0` | Bind address. Inside Docker `0.0.0.0` is required and compose publishes `127.0.0.1` only; set `127.0.0.1` when running directly on a host |
-| `PUBLISH_IP` | _(unset)_ | compose interpolation, not a container var: publish on this host address **as well as** loopback. On a Linux Docker Engine callers in containers dial the bridge gateway (`172.17.0.1`), where a loopback-only publish answers nothing — set it there. Unset keeps the loopback-only mapping |
 
 ## Security posture — open by default (deliberate)
 
 With `LLM_PROXY_TOKEN` unset the proxy authenticates **no one**: anything that can reach the port may spend through the injected credentials. This is a conscious default for a single-user host whose only consumers are agents you control — the same posture the github-proxy takes with its PAT — and it holds because of *reach*, not authentication:
 
 - Compose publishes `127.0.0.1:8089` only — nothing off the machine can connect.
-- Everything **local** can: any host process, and containers with host access (pia via `host.docker.internal`). That is the trust you are extending.
+- Everything **local** can: any host process, and every container on the shared
+  `pia-network` network (which is where the agents live). That is the trust you are extending.
 - Browsers largely cannot ride it: JSON `POST`s trigger a CORS preflight the proxy never answers, and form-encoded fallbacks are rejected upstream.
 
 What the open port cannot bound by itself is a *misbehaving or compromised agent* burning credits. The bound belongs at the provider: **use a dedicated openrouter key with a small per-key spend limit** for this proxy. Enable the token (`secrets/llm-proxy-token.txt`) the moment the box is shared, long-running, or reachable beyond localhost — and give the client the same value: `LLM_PROXY_TOKEN` on the pia container (the provider extension sends it as the Bearer credential on every request; see *Wiring pi to it*), or `"apiKey": "<token>"` in a plain `models.json` setup.
@@ -85,24 +90,27 @@ both providers in one place:
   live from `/mlx-serve/v1/models`.
 
 Configuration is two container env vars, mirrored on the proxy side:
-`LLM_PROXY_URL` (base URL, default `http://host.docker.internal:8089`) and
+`LLM_PROXY_URL` (base URL, default `http://llm-proxy:8089` — the container name, resolved on the `pia-network` network every agent
+joins) and
 the optional gate token — set `LLM_PROXY_TOKEN` to the **same value** on both
 sides; pi then sends it as the Bearer credential on every request, the proxy
 validates it and swaps in the real provider key. With the token unset the
 extension sends the dummy `"none"`, matching the proxy's default open posture.
 
 For setups without the extension, plain `models.json` still works — the
-harness gets one host, dummy keys, and keeps its own model picker:
+harness gets one host, dummy keys, and keeps its own model picker (the
+`llm-proxy` name is the one a container resolves on the `pia-network` network; a host-side
+config uses `localhost`):
 
 ```json
 {
   "providers": {
     "openrouter": {
-      "baseUrl": "http://host.docker.internal:8089/openrouter/v1",
+      "baseUrl": "http://llm-proxy:8089/openrouter/v1",
       "apiKey": "none"
     },
     "mlx-serve": {
-      "baseUrl": "http://host.docker.internal:8089/mlx-serve/v1",
+      "baseUrl": "http://llm-proxy:8089/mlx-serve/v1",
       "api": "openai-completions",
       "apiKey": "none",
       "models": [ ... ]
