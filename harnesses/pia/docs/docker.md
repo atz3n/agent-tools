@@ -52,16 +52,14 @@ The topology this produces — one network, and the one tier that is not on it:
 ```mermaid
 flowchart TB
     subgraph PIA["pia-network — 10.197.0.0/16, embedded DNS"]
-        SVC["the five services<br/>address = compose container_name"]
+        SVC["the five services<br/>address = compose container_name<br/>their only address"]
         AG["pia-foo<br/>plain agent"]
         DNS["pia-foo-dind<br/>daemon's namespace<br/>(a --docker agent shares it)"]
         NC["nested container<br/>its own namespace<br/>no endpoint here, no resolver"]
     end
-    OWN["each service's own compose network<br/>(its address reachable: the service publishes a port)"]
     AG -- "http://llm-proxy:8089" --> SVC
     DNS -- "same names, same network" --> SVC
     NC -. "FORWARD: dropped on the subnet (§4.1)" .-> SVC
-    NC -- "reachable at this address (§4.1)" --> OWN
     classDef fence fill:#ffe0e0,stroke:#b03030
     class NC fence
 ```
@@ -246,16 +244,15 @@ prunes any drop left from another subnet, so re-running it — and changing
 is started: after `docker stop`/`start` the namespace is gone and with it every
 rule.
 
-**What the rule covers is the subnet, not the services.** A nested container that
-dials a service at an address on *another* network — its own compose network, for
-instance — is not crossing the fenced CIDR, and for every service here the dial
-succeeds: what makes a container reachable from another bridge is its published
-port, and each of the five publishes exactly one (a container that publishes
-nothing is not reachable cross-bridge at all). The fence is what stops the
-name-based, `pia-network`-address path a nested build finds by accident; it is
-not a service boundary, and the runtime tier is the only thing that is one (§8).
+**What the rule covers, and what it cannot.** Each service joins `pia-network` and
+nothing else, so the fenced CIDR names the only address a nested container could
+aim at it, and the publish is bound to a loopback the nested namespace does not
+own. What no single rule can cover is everything outside that subnet: the nested
+tier keeps its own outbound routes, and a container attached to a second network
+would have an address the rule does not name — the reason the compose files stop
+short of giving them one.
 
-What it is not, secondly: a containment boundary the daemon's owner cannot undo.
+What the rule is not: a containment boundary the daemon's owner cannot undo.
 It is a route rule inside a namespace the agent's own daemon controls, and on
 plain runc that daemon is host-kernel root (issue #34 covers that blast radius).
 Where a sysbox or gVisor runtime exists it is the boundary, and the insert may be

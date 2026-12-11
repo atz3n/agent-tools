@@ -1,6 +1,4 @@
 networks:
-  gh-proxy-network:
-    external: false
   # Shared with agent containers, which reach this service by its container name.
   # Created by scripts/run-docker.sh (or by pia); compose never removes it.
   pia-network:
@@ -11,7 +9,6 @@ services:
     container_name: gh-proxy
     restart: unless-stopped
     networks:
-      - gh-proxy-network
       - pia-network
     ports:
       - 127.0.0.1:8086:8086

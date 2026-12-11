@@ -1,6 +1,4 @@
 networks:
-  thunderbird-proxy-network:
-    external: false
   # Shared with agent containers, which reach this service by its container name.
   # Created by scripts/run-docker.sh (or by pia); compose never removes it.
   pia-network:
@@ -11,7 +9,6 @@ services:
     container_name: thunderbird-proxy
     restart: unless-stopped
     networks:
-      - thunderbird-proxy-network
       - pia-network
     # Loopback-only to the host's network: the Thunderbird add-on (host) and
     # local agents are the only callers that can reach it from outside. Every

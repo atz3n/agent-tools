@@ -501,20 +501,22 @@ unset -f install_dind_fence detect_dind_runtime
 eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^detect_dind_runtime()/,/^}/p' "$AGENTS")"
 
-# The five services publish the host's face only and join the network agents
-# live on. The rendered config is what compose acts on, so it is what is read.
+# The five services publish the host's face only and live on the one network agent
+# containers share — nothing else, so the fenced subnet covers their only address.
+# The rendered config is what compose acts on, so it is what is read.
 if docker compose version > /dev/null 2>&1; then
     for svc in github-proxy odoo-proxy tasks-server llm-proxy thunderbird-proxy; do
         render="$(env -i PATH="$PATH" docker compose -f "$REPO_ROOT/servers/$svc/docker/docker-compose.yml" config 2>/dev/null)"
+        joined="$(echo "$render" | grep -cE '^      [a-z0-9-]+: null')"
         if echo "$render" | grep -qF 'PUBLISH_IP' \
+           || [ "$joined" != "1" ] \
            || [ "$(echo "$render" | grep -c 'published:')" != "1" ] \
            || [ "$(echo "$render" | grep -c 'host_ip: 127.0.0.1')" != "1" ] \
            || ! echo "$render" | grep -qxF '      pia-network: null' \
-           || ! echo "$render" | grep -qE '^      [a-z-]+-(proxy|server)-network: null' \
            || ! echo "$render" | awk '/^  pia-network:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/external: true/{ok=1} END{exit !ok}'; then
-            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: '$svc' compose face (one loopback publish, both networks, pia-network external)"; FAIL=$((FAIL + 1))
+            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: '$svc' compose face (one loopback publish, '${NETWORK_NAME}' as its only network, that network external)"; FAIL=$((FAIL + 1))
         else
-            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: '$svc' publishes loopback once and joins '${NETWORK_NAME}' externally"; PASS=$((PASS + 1))
+            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: '$svc' publishes loopback once and joins only '${NETWORK_NAME}', externally"; PASS=$((PASS + 1))
         fi
     done
 else
@@ -579,10 +581,11 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: rootless checklist missing${rootless_gaps}"; FAIL=$((FAIL + 1))
 fi
 
-# The fence cuts the fenced CIDR; the services stay reachable off it because each
-# publishes a port, and the doc that tells an operator what the fence protects
-# has to name that reason, not a routability the engine does not offer.
-fence_scope="$(sed -n '/^\*\*What the rule covers/,/^What it is not/p' "$REPO_ROOT/harnesses/pia/docs/docker.md")"
+# Each service joins one network so the fenced subnet covers its only address. The
+# paragraph that says so must name the publish — it, not bridge routability, is
+# what makes a container reachable from another bridge, which is what a second
+# network would expose.
+fence_scope="$(sed -n '/^\*\*What the rule covers/,/^What the rule is not/p' "$REPO_ROOT/harnesses/pia/docs/docker.md")"
 if echo "$fence_scope" | grep -qiF 'publish'; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the fence's scope paragraph names the publish it depends on"; PASS=$((PASS + 1))
 else
@@ -1060,10 +1063,10 @@ if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)"
             TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: nested container is blocked from '${NETWORK_NAME}'"; PASS=$((PASS + 1))
         fi
 
-        # The rule cuts a CIDR, not the services: a nested container reaches a
-        # service at its own network's address, and the loopback publish is what
-        # makes that address reachable from another bridge — docs/docker.md
-        # section 4.1, where the runtime tier stays the only service boundary.
+        # A second network would hand a service an address the fence does not name:
+        # the publish, not bridge routability, makes that address reachable from
+        # another bridge. Measured here so docs/docker.md section 4.1 stays the
+        # reason the compose files join each service to one network.
         NET_SECOND=""
         for cand in 172.30.0.0/24 172.31.0.0/24; do
             if docker network create --subnet "$cand" "pia-test-net-second-$$" > /dev/null 2>&1; then
@@ -1080,9 +1083,9 @@ if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)"
         NET_SRV2_IP="$(docker container inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NET_SRV2" 2>/dev/null)"
         if [ -n "$NET_SRV2_IP" ] && \
            docker exec "$NET_SIB" docker run --rm alpine:3.22 nc -z -w 5 "$NET_SRV2_IP" 8099 > /dev/null 2>&1; then
-            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the fence covers the subnet, not a service reached off it (docs/docker.md section 4.1)"; PASS=$((PASS + 1))
+            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a second network would reach past the fence, so services have one"; PASS=$((PASS + 1))
         else
-            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence scope — a service on another network ('$NET_SRV2_IP') was not reached, so docs/docker.md section 4.1 no longer matches the engine"; FAIL=$((FAIL + 1))
+            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence scope — a published service on another network ('$NET_SRV2_IP') was not reached, so docs/docker.md section 4.1 no longer matches the engine"; FAIL=$((FAIL + 1))
         fi
         docker rm -f "$NET_SRV2" > /dev/null 2>&1
         [ -n "$NET_SECOND" ] && docker network rm "$NET_SECOND" > /dev/null 2>&1
