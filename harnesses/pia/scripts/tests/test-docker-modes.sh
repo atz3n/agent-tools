@@ -50,12 +50,31 @@ eval "$(sed -n '/^harden_dind_toolchain()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^detect_dind_runtime()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^wait_dind_ready()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_create_args()/,/^}/p' "$AGENTS")"
-eval "$(sed -n '/^host_gateway_args/,/^}/p' "$AGENTS")"
+eval "$(grep '^NETWORK_NAME=' "$AGENTS")"
+eval "$(grep '^NETWORK_SUBNET=' "$AGENTS")"
+eval "$(sed -n '/^pia_network_subnet()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^pia_network_members()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^ensure_pia_network()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^check_pia_network()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^doctor_fix_network()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_fence_present()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^apply_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^start_dind_sibling()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 
 # --- SECTION: general (parsing) — always runs -------------------------------
+
+# Run an eval'd function of pia.sh and capture what it printed and returned.
+capture_fn() {
+    local tmpout
+    tmpout=$(mktemp)
+    "$@" >"$tmpout" 2>&1
+    CAPTURED_EXIT=$?
+    CAPTURED_OUTPUT=$(cat "$tmpout")
+    rm -f "$tmpout"
+}
 
 if should_run_section general; then
 
@@ -205,13 +224,15 @@ if echo "$DM_ARGS_WS" | grep -qxF "PIA_GUARD_WS=${DIND_WS_TARGET}" && \
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: PIA_GUARD_WS whitelist env wiring changed"; FAIL=$((FAIL + 1))
 fi
-# The host name is stamped on the DAEMON: the agent shares this netns and
-# therefore this /etc/hosts, and Docker refuses the mapping on the agent itself.
-if echo "$DM_ARGS_NO_WS" | grep -qxF -- "--add-host" && \
-   echo "$DM_ARGS_NO_WS" | grep -qxF "host.docker.internal:host-gateway"; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind daemon carries host-gateway for the agent's netns"; PASS=$((PASS + 1))
+# The daemon is on the service network: the agent shares its netns, so that is
+# where the agent's names resolve too. No host mapping anywhere — a container
+# reaches the services by name, never through a host port.
+if echo "$DM_ARGS_NO_WS" | grep -qxF -- "--network" && \
+   echo "$DM_ARGS_NO_WS" | grep -qxF "$NETWORK_NAME" && \
+   ! echo "$DM_ARGS_NO_WS" | grep -qF -- "--add-host"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind daemon joins '${NETWORK_NAME}', carries no host mapping"; PASS=$((PASS + 1))
 else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind daemon args missing host-gateway (got '$DM_ARGS_NO_WS')"; FAIL=$((FAIL + 1))
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind daemon args (got '$DM_ARGS_NO_WS')"; FAIL=$((FAIL + 1))
 fi
 # runc fallback must be exactly '--privileged' (docs/docker.md: an
 # enumerated-caps config starts no nested container on plain runc), and it
@@ -299,7 +320,8 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dead-daemon warning incomplete (got: $WARN_OUT)"; FAIL=$((FAIL + 1))
 fi
 
-# dind mode: agent joins the sibling netns, gets DOCKER_HOST, and NO socket mount
+# dind mode: agent joins the sibling netns (which is on the service network),
+# gets DOCKER_HOST, and NO socket mount
 MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="dind"
 result=$(build_docker_args "pia-dindtest" 2>/dev/null)
 if echo "$result" | grep -qxF -- "--net" && echo "$result" | grep -qxF "container:pia-dindtest${DIND_SUFFIX}" \
@@ -309,12 +331,12 @@ if echo "$result" | grep -qxF -- "--net" && echo "$result" | grep -qxF "containe
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind mode args (got '$result')"; FAIL=$((FAIL + 1))
 fi
-# Docker rejects '--add-host' together with a shared netns, so the agent must
-# not get it — the entry reaches it through the daemon's /etc/hosts.
-if ! echo "$result" | grep -qF -- "--add-host"; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind agent carries no --add-host (daemon's netns does)"; PASS=$((PASS + 1))
+# The netns it shares is the daemon's, already joined to the service network —
+# '--network' here would be refused, and a host mapping is never wanted.
+if ! echo "$result" | grep -qxF -- "--network" && ! echo "$result" | grep -qF -- "--add-host"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind agent joins no network of its own"; PASS=$((PASS + 1))
 else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind agent got --add-host, which Docker refuses with '--net container'"; FAIL=$((FAIL + 1))
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind agent got its own network args (got '$result')"; FAIL=$((FAIL + 1))
 fi
 
 # dind-mount AGENT args are identical to dind (the extra bind goes to the
@@ -342,22 +364,49 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: plain mode leaked docker args (got '$result')"; FAIL=$((FAIL + 1))
 fi
 
-# An agent with its own netns carries the host name itself, so the LLM proxy
-# and every other published port resolve on a plain Linux Docker Engine.
-if echo "$result" | grep -qxF -- "--add-host" && \
-   echo "$result" | grep -qxF "host.docker.internal:host-gateway"; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: agent with its own netns gets host.docker.internal"; PASS=$((PASS + 1))
+# An agent with its own netns joins the service network, and no container this
+# CLI creates carries a host mapping any more.
+if echo "$result" | grep -qxF -- "--network" && echo "$result" | grep -qxF "$NETWORK_NAME" \
+   && ! echo "$result" | grep -qF -- "--add-host"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: agent with its own netns joins '${NETWORK_NAME}'"; PASS=$((PASS + 1))
 else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: agent args missing host-gateway (got '$result')"; FAIL=$((FAIL + 1))
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: agent args (got '$result')"; FAIL=$((FAIL + 1))
 fi
 DOCKER_MODE="socket"
 result=$(build_docker_args "pia-plain" 2>/dev/null)
-if echo "$result" | grep -qxF "host.docker.internal:host-gateway"; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: socket mode keeps the host name"; PASS=$((PASS + 1))
+if echo "$result" | grep -qxF "$NETWORK_NAME"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: socket mode joins the service network too"; PASS=$((PASS + 1))
 else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: socket mode lost the host name (got '$result')"; FAIL=$((FAIL + 1))
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: socket mode lost the network (got '$result')"; FAIL=$((FAIL + 1))
 fi
 DOCKER_MODE=""
+
+# A network on a foreign subnet stops a --docker session (the fence matches on
+# the CIDR) and only warns a plain agent (names resolve whatever the subnet is).
+# The real network is never touched: the subnet reader is replaced here.
+NETWORK_SUBNET="10.253.0.0/16"
+pia_network_subnet() { echo "172.20.0.0/16"; }
+pia_network_members() { echo "some-container "; }
+DOCKER_MODE="dind"
+capture_fn check_pia_network
+assert_exit_code 1 "$CAPTURED_EXIT" "wrong subnet must refuse a --docker session"
+assert_output_contains "172.20.0.0/16" "$CAPTURED_OUTPUT" "refusal names the observed subnet"
+assert_output_contains "10.253.0.0/16" "$CAPTURED_OUTPUT" "refusal names the configured subnet"
+assert_output_contains "doctor fix network" "$CAPTURED_OUTPUT" "refusal names the remedy"
+DOCKER_MODE=""
+pia_net_warned=""
+capture_fn check_pia_network
+assert_exit_code 0 "$CAPTURED_EXIT" "wrong subnet must not stop a plain agent"
+assert_output_contains "[WARN]" "$CAPTURED_OUTPUT" "plain agent is warned, not refused"
+pia_network_subnet() { echo "$NETWORK_SUBNET"; }
+pia_net_warned=""
+capture_fn check_pia_network
+assert_exit_code 0 "$CAPTURED_EXIT" "matching subnet is silent"
+assert_output_not_contains "[WARN]" "$CAPTURED_OUTPUT" "healthy network prints nothing"
+unset -f pia_network_subnet pia_network_members
+eval "$(sed -n '/^pia_network_subnet()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^pia_network_members()/,/^}/p' "$AGENTS")"
+eval "$(grep '^NETWORK_SUBNET=' "$AGENTS")"
 
 # pia ask refuses --docker-host with an explanatory error (parse-time,
 # no docker needed) and likewise an unknown mode
@@ -752,6 +801,108 @@ if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running
 fi
 docker rm -f -v "$DD_SIB" > /dev/null 2>&1 || true
 rm -rf "$DD_WS" "$DD_WS2"
+
+# --- the service network, on real containers --------------------------------
+# Names resolving on the network is what every agent's inference URL rests on,
+# and the fence is what keeps a --docker agent's nested tier off the services.
+NET_SRV="pia-test-net-srv-$$"
+NET_AGENT="pia-test-net-agent-$$"
+NET_SIB="${NET_AGENT}${DIND_SUFFIX}"
+register_test_container "$NET_SRV" "$NET_AGENT" "$NET_SIB"
+docker rm -f "$NET_SRV" "$NET_AGENT" "$NET_SIB" > /dev/null 2>&1 || true
+ensure_pia_network
+
+# One container on the network answers another by name.
+docker run -d --name "$NET_SRV" --network "$NETWORK_NAME" --entrypoint node "$IMAGE_NAME" \
+    -e 'require("http").createServer((_r,res)=>res.end("pong")).listen(8099)' > /dev/null 2>&1
+sleep 1
+NET_HIT="$(docker run --rm --network "$NETWORK_NAME" --entrypoint curl "$IMAGE_NAME" -sf "http://${NET_SRV}:8099/" 2>/dev/null)"
+if [ "$NET_HIT" = "pong" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: containers on '${NETWORK_NAME}' reach each other by name"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: name on '${NETWORK_NAME}' did not answer (got '$NET_HIT')"; FAIL=$((FAIL + 1))
+fi
+
+# The same dial from a container that is NOT on the network fails: the default
+# bridge carries no resolver, so joining is not an optimisation.
+if docker run --rm --entrypoint curl "$IMAGE_NAME" -sf --max-time 3 "http://${NET_SRV}:8099/" > /dev/null 2>&1; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: the default bridge resolved a container name"; FAIL=$((FAIL + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the default bridge has no resolver (the network is required)"; PASS=$((PASS + 1))
+fi
+
+# A real daemon joins the network and comes up fenced; the fence discriminates
+# between the namespace it shares with the agent and the nested tier below it.
+start_dind_sibling "$NET_AGENT" "" > /dev/null 2>&1
+NET_SIB_NETS="$(docker container inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$NET_SIB" 2>/dev/null)"
+if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)" = "running" ] && \
+   echo " $NET_SIB_NETS " | grep -q " $NETWORK_NAME "; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: real daemon container is on '${NETWORK_NAME}'"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: daemon networks (got '$NET_SIB_NETS')"; FAIL=$((FAIL + 1))
+fi
+
+# The probe is on one network, so its only address IS its address on it.
+NET_SRV_IP="$(docker container inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NET_SRV" 2>/dev/null)"
+if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)" = "running" ] && [ -n "$NET_SRV_IP" ]; then
+    # Applying it twice leaves one rule — the bring-up paths re-run it freely.
+    install_dind_fence "$NET_SIB"; install_dind_fence "$NET_SIB"
+    NET_RULES="$(docker exec "$NET_SIB" iptables -S FORWARD 2>/dev/null | grep -c -- "-d ${NETWORK_SUBNET}.*-j DROP")"
+    if [ "$NET_RULES" = "1" ] && dind_fence_present "$NET_SIB"; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: fence present after start and idempotent (one rule)"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence rules (got '$NET_RULES')"; FAIL=$((FAIL + 1))
+    fi
+
+    if docker exec "$NET_SIB" nc -z -w 3 "$NET_SRV_IP" 8099 2>/dev/null; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the daemon itself still reaches the service network"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence cut the daemon's own traffic"; FAIL=$((FAIL + 1))
+    fi
+
+    if docker exec "$NET_SIB" docker pull alpine:3.22 > /dev/null 2>&1; then
+        if docker exec "$NET_SIB" docker run --rm alpine:3.22 nc -z -w 5 "$NET_SRV_IP" 8099 > /dev/null 2>&1; then
+            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: a nested container reached '${NETWORK_NAME}'"; FAIL=$((FAIL + 1))
+        else
+            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: nested container is blocked from '${NETWORK_NAME}'"; PASS=$((PASS + 1))
+        fi
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${YELLOW}SKIP${NC}: no network for the nested fence check"; PASS=$((PASS + 1))
+    fi
+else
+    TOTAL=$((TOTAL + 3)); echo -e "  ${YELLOW}SKIP${NC}: daemon not available for the fence checks (3 tests)"; PASS=$((PASS + 3))
+fi
+docker rm -f "$NET_SRV" "$NET_AGENT" "$NET_SIB" > /dev/null 2>&1 || true
+
+# 'doctor fix network' rebuilds a wrong-subnet network with its members moved.
+# A throwaway network stands in for the real one: the host's network, and
+# anything attached to it, is never at risk in a test run.
+FIX_NET="pia-doctor-test-$$"
+FIX_MEMBER="pia-test-fix-member-$$"
+register_test_container "$FIX_MEMBER"
+docker rm -f "$FIX_MEMBER" > /dev/null 2>&1 || true
+docker network rm "$FIX_NET" > /dev/null 2>&1 || true
+docker network create --subnet 10.254.0.0/24 "$FIX_NET" > /dev/null
+docker run -d --name "$FIX_MEMBER" --network "$FIX_NET" --entrypoint sleep "$IMAGE_NAME" 600 > /dev/null 2>&1
+NETWORK_NAME_SAVE="$NETWORK_NAME"
+NETWORK_SUBNET_SAVE="$NETWORK_SUBNET"
+NETWORK_NAME="$FIX_NET"
+NETWORK_SUBNET="10.254.77.0/24"
+# The fence belongs to the real network; this test is about moving members.
+apply_dind_fence() { return 0; }
+doctor_fix_network > /dev/null 2>&1
+FIX_SUBNET="$(docker network inspect "$FIX_NET" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)"
+FIX_MEMBERS="$(docker network inspect "$FIX_NET" -f '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null)"
+FIX_STATE="$(docker container inspect -f '{{.State.Status}}' "$FIX_MEMBER" 2>/dev/null)"
+NETWORK_NAME="$NETWORK_NAME_SAVE"
+NETWORK_SUBNET="$NETWORK_SUBNET_SAVE"
+if [ "$FIX_SUBNET" = "10.254.77.0/24" ] && echo "$FIX_MEMBERS" | grep -qF "$FIX_MEMBER" && [ "$FIX_STATE" = "running" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'doctor fix network' resubnets and moves the member untouched"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'doctor fix network' (subnet='$FIX_SUBNET' members='$FIX_MEMBERS' state='$FIX_STATE')"; FAIL=$((FAIL + 1))
+fi
+docker rm -f "$FIX_MEMBER" > /dev/null 2>&1 || true
+docker network rm "$FIX_NET" > /dev/null 2>&1 || true
 
 CAPTURE_TIMEOUT="$CAPTURE_TIMEOUT_SAVE"
 

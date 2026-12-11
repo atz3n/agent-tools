@@ -39,7 +39,6 @@ eval "$(sed -n '/^IMAGE_NAME=/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_mode_active()/,/^}/p' "$AGENTS")"
-eval "$(sed -n '/^host_gateway_args/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 
@@ -57,8 +56,10 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# 'pia' is both the image and the network name, so the image is the LAST such
+# argument — which is also what 'docker run' requires.
 if [ "$(echo "$ENV_ARGS_OUT" | grep -nx "FOO=bar" | cut -d: -f1)" -lt \
-     "$(echo "$ENV_ARGS_OUT" | grep -nx "$IMAGE_NAME" | cut -d: -f1)" ]; then
+     "$(echo "$ENV_ARGS_OUT" | grep -nx "$IMAGE_NAME" | tail -n 1 | cut -d: -f1)" ]; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: -e args come before the image name"
     PASS=$((PASS + 1))

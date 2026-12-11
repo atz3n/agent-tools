@@ -118,7 +118,7 @@ function refreshContext({ allowNetwork = true, stored, signal = new AbortControl
 test("registers the openrouter built-in override against the proxy", async () => {
 	const { openrouter } = await loadAndRegister(mockFetch(async () => okResponse(CATALOG)));
 	assert.ok(openrouter, "openrouter must be registered by the extension");
-	assert.equal(openrouter.config.baseUrl, "http://host.docker.internal:8089/openrouter/v1");
+	assert.equal(openrouter.config.baseUrl, "http://llm-proxy:8089/openrouter/v1");
 	assert.equal(openrouter.config.apiKey, "none", "dummy credential by default");
 	// An override must NOT carry a model list — pi keeps the built-in catalog.
 	assert.equal(openrouter.config.models, undefined);
@@ -142,7 +142,7 @@ test("registers the mlx-serve provider with a startup-fetched baseline", async (
 	const { mlxProvider } = await loadAndRegister(mockFetch(async () => okResponse(CATALOG)));
 	assert.equal(mlxProvider.id, "mlx-serve");
 	assert.equal(mlxProvider.name, "MLX Serve (llm-proxy)");
-	assert.equal(mlxProvider.baseUrl, "http://host.docker.internal:8089/mlx-serve/v1");
+	assert.equal(mlxProvider.baseUrl, "http://llm-proxy:8089/mlx-serve/v1");
 	// Non-chat models filtered out, both chat models present.
 	assert.deepEqual(
 		mlxProvider.getModels().map((model) => model.id),
@@ -170,11 +170,41 @@ test("a retried baseline fetch recovers when the first attempt fails", async () 
 	const { mlxProvider } = await loadAndRegister(
 		mockFetch(async () => {
 			calls += 1;
-			if (calls === 1) throw new TypeError("fetch failed: EAI_AGAIN host.docker.internal");
+			if (calls === 1) throw new TypeError("fetch failed: EAI_AGAIN llm-proxy");
 			return okResponse(CATALOG);
 		}),
 	);
 	assert.equal(mlxProvider.getModels().length, 2, "retry fills the baseline after a transient DNS failure");
+});
+
+/** Collect what the extension logged while it loaded. */
+async function loadAndLogErrors(fetchImpl) {
+	const lines = [];
+	const original = console.error;
+	console.error = (...args) => lines.push(args.join(" "));
+	try {
+		await loadAndRegister(fetchImpl);
+	} finally {
+		console.error = original;
+	}
+	return lines.join("\n");
+}
+
+const failingFetch = (cause) =>
+	mockFetch(async () => {
+		throw new TypeError("fetch failed", { cause: new Error(cause) });
+	});
+
+test("a host that never resolves is reported as the topology problem it is", async () => {
+	const logged = await loadAndLogErrors(failingFetch("getaddrinfo ENOTFOUND llm-proxy"));
+	assert.match(logged, /does not resolve/, "the DNS class gets its own terminal message");
+	assert.match(logged, /pia doctor/, "and names the command that explains the network");
+});
+
+test("a refused connection is not dressed up as a DNS failure", async () => {
+	const logged = await loadAndLogErrors(failingFetch("connect ECONNREFUSED 10.197.0.9:8089"));
+	assert.match(logged, /baseline catalog fetch failed/, "the failure is still logged");
+	assert.doesNotMatch(logged, /does not resolve/, "a reachable proxy is not a topology problem");
 });
 
 test("a hanging startup fetch is cut off by the timeout and registers an empty baseline", async () => {
@@ -201,7 +231,7 @@ test("maps catalog entries onto pi chat model fields", async () => {
 	assert.equal(ready.name, "Qwen3.8-Flash-Next-MLX-Serve-iQ-MLX-4.7bpw");
 	assert.equal(ready.api, "openai-completions");
 	assert.equal(ready.provider, "mlx-serve");
-	assert.equal(ready.baseUrl, "http://host.docker.internal:8089/mlx-serve/v1");
+	assert.equal(ready.baseUrl, "http://llm-proxy:8089/mlx-serve/v1");
 	assert.equal(ready.reasoning, true);
 	// "video" is not a pi chat input modality and must be dropped.
 	assert.deepEqual(ready.input, ["text", "image"]);
@@ -228,7 +258,7 @@ test("refreshModels fetches the catalog, publishes and persists it", async () =>
 		const { publications, context } = refreshContext();
 		await mlxProvider.refreshModels(context);
 		assert.equal(fetchImpl.requests.length, 1);
-		assert.equal(fetchImpl.requests[0].url, "http://host.docker.internal:8089/mlx-serve/v1/models");
+		assert.equal(fetchImpl.requests[0].url, "http://llm-proxy:8089/mlx-serve/v1/models");
 		assert.equal(fetchImpl.requests[0].options.signal, context.signal, "must honour the abort signal");
 		assert.equal(publications.length, 1);
 		assert.ok(publications[0].persist, "network refresh must persist the catalog for print mode");
@@ -248,7 +278,7 @@ test("offline refresh pass restores the stored catalog without network access", 
 		name: "model-a",
 		api: "openai-completions",
 		provider: "mlx-serve",
-		baseUrl: "http://host.docker.internal:8089/mlx-serve/v1",
+		baseUrl: "http://llm-proxy:8089/mlx-serve/v1",
 		reasoning: false,
 		input: ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },

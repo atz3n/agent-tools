@@ -54,6 +54,8 @@ The `pia` CLI lets you run multiple pi-agent containers in parallel, each with i
 | `pia keep [NAME] [SUFFIX]` | Protect a container from `pia clean` (renames it to `pia-keep-*`) |
 | `pia unkeep [NAME]` | Remove the keep protection (renames it back to `pia-*`) |
 | `pia rename [NAME] [NEW]` | Rename a container (running or stopped) |
+| `pia doctor` | Report what is wrong with the setup (the service network today); changes nothing, exits non-zero when it finds something |
+| `pia doctor fix network` | Rebuild the `pia-network` network on the configured subnet, moving its containers — nothing is stopped, recreated or removed |
 
 ### Naming
 
@@ -457,7 +459,7 @@ one file plus two env vars:
 
 | Env var (on the container) | Default | Meaning |
 |---|---|---|
-| `LLM_PROXY_URL` | `http://host.docker.internal:8089` | proxy base URL; the extension appends the route prefixes itself |
+| `LLM_PROXY_URL` | `http://llm-proxy:8089` | proxy base URL; the extension appends the route prefixes itself. The default is the container name agents resolve on the shared `pia-network` |
 | `LLM_PROXY_TOKEN` | *(unset → dummy `"none"`)* | optional shared-secret Bearer sent on every request, both providers — set it to the **same value** as the proxy's `LLM_PROXY_TOKEN` to enable the gate. The proxy validates it, then injects the real OpenRouter key (or strips auth on credential-free routes). |
 
 The extension only ever sends these credentials **to the proxy**, so
@@ -493,31 +495,76 @@ mlx-serve discovery details:
 
 Caveats:
 
-- **llm-proxy must be up.** With the extension pointing at
-  `host.docker.internal:8089`, a stopped proxy means every model fails —
-  `servers/llm-proxy/scripts/run-docker.sh`.
-- **`host.docker.internal` on a Linux Docker Engine.** The name is a Docker
-  Desktop convenience; a plain Linux engine has no such entry, and every model
-  failing with `EAI_AGAIN host.docker.internal` is that missing name. `pia`
-  therefore adds `--add-host=host.docker.internal:host-gateway` to the agent
-  container, and for `--docker` modes to the daemon container instead — the
-  agent shares that netns and its `/etc/hosts`, and Docker refuses the mapping
-  on a container that joins another's namespace. Two consequences: the entry is
-  written at creation, so agents created before it existed must be recreated
-  (`pia rm` + `pia run`, or any `pia restart` that changes a creation-time
-  flag); and `host-gateway` is the bridge's gateway address, so the proxy has
-  to answer there — a service published only as `127.0.0.1:8089:8089` is
-  reachable through the name on Desktop (where it forwards to host localhost)
-  but not on a Linux engine. Publish the proxy on the gateway address too
-  (`PUBLISH_IP=172.17.0.1`, see `servers/llm-proxy/README.md`), or pass
-  `LLM_PROXY_URL` with an address the container can reach.
+- **llm-proxy must be up, and on `pia-network`.** A stopped proxy, or one that is not
+  attached to the network, means every model fails —
+  `servers/llm-proxy/scripts/run-docker.sh` does both.
+- **`ENOTFOUND llm-proxy`.** The name resolves only for a container joined to
+  `pia-network`, so an agent created before the network existed reports it (the
+  extension says so in those words). Recreate the agent: `pia rm <NAME>` then
+  `pia run <NAME> …`. `pia doctor` lists every container in that state.
+- **A host-native proxy** is the documented exception: pass
+  `LLM_PROXY_URL=http://host.docker.internal:8089` (or any reachable address)
+  at creation. On a rootless Docker Engine that name resolves inside a
+  namespace that does not hold the host's published ports, so the address the
+  host itself uses is the one that works.
 - **Default model**: to make OpenRouter the default instead of the local
   `mlx-serve` model, set `defaultProvider`/`defaultModel` in
   `configs/settings.json` and rebuild the image — or just pick with `/model`
   per session.
 - With `pia monitor`/`pia urls` you can verify a session only talks to the
-  proxy (cleartext, `host.docker.internal:8089`) — never to a provider host
+  proxy (cleartext, `llm-proxy:8089`) — never to a provider host
   or with any credential in hand.
+
+## Service Network (`pia-network`)
+
+Agent containers and the five service containers share a user-defined bridge
+network named `pia-network`. Containers on it reach each other by name — that is how an
+agent reaches `llm-proxy:8089` and how the skills reach the other proxies — and
+nothing in the agent path uses a host address. The default bridge has no
+resolver, and the host's published ports are not a route a container can take:
+under rootless Docker they do not answer from inside the engine's own namespace,
+which is the failure this network removes.
+
+| Fact | Value |
+|---|---|
+| Network name | `pia-network` — fixed, not configurable: it is the contract between the compose projects, the image and the skills |
+| Subnet | `10.197.0.0/16`, override with `PIA_NETWORK_SUBNET` (read by `pia` and by every `run-docker.sh`) |
+| Who creates it | every `servers/*/scripts/run-docker.sh` and `pia` itself, before anything is created on it; compose declares it `external: true` so no compose project ever removes it |
+| Why the subnet is declared | nested `dockerd` claims `172.17`/`172.18` inside a `--docker` daemon's namespace; a network on those ranges would be shadowed there and the nested fence (a CIDR match) would silently stop matching |
+| Address of a service | its compose `container_name` (`gh-proxy`, `odoo-proxy`, `tasks-server`, `llm-proxy`, `thunderbird-proxy`) — renaming one breaks every agent that resolves it |
+
+A wrong-subnet network stops a `--docker` session and only warns a plain agent:
+names resolve on any subnet, but the fence is only meaningful on the declared
+one. `pia doctor fix network` rebuilds it in place — members are disconnected,
+the network recreated, the same members reconnected, fences re-applied — with no
+container stopped or recreated.
+
+### Cut-over (one time per host)
+
+There is no backward-compatible path: agent containers created before this
+network exist are stale artifacts whose inference fails with `ENOTFOUND`.
+
+```bash
+pia doctor fix network                 # the network, on the configured subnet
+for s in github odoo tasks llm thunderbird; do
+    (cd servers/${s}-proxy 2>/dev/null || cd servers/${s}-server) && ./scripts/run-docker.sh
+done                              # services restart onto pia-network
+bash harnesses/pia/scripts/build-docker.sh    # the image carries the new default
+pia rm <NAME> && pia run <NAME> …      # recreate every agent container
+```
+
+Services must be on `pia-network` before agents resolve names; that ordering is the only
+one the cut-over depends on.
+
+### Rootless Docker
+
+A rootless engine is fully supported by this topology — containers reach each
+other by name inside the user's own namespace, and nothing needs a host port.
+What does not work there, and is not used: `host.docker.internal` (it resolves
+into a namespace without the host's published ports) and publishing on a bridge
+gateway address (the bind fails, and the service never starts). The one place a
+host address is still needed is llm-proxy's `mlx-serve` route reaching a model
+server on the host — see `servers/llm-proxy/README.md`.
 
 ## Docker Access (`--docker`)
 
