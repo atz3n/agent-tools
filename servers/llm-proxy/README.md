@@ -56,7 +56,7 @@ face. `scripts/run-docker.sh` creates `pia-network` (subnet `10.197.0.0/16`, ove
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `PROXY_PORT` | `8089` | Listen port |
+| `PORT` | `8089` | Listen port |
 | `OPENROUTER_API_KEY` | — | Injected into `/openrouter` requests; empty disables the route |
 | `MLX_SERVE_URL` | `http://host.docker.internal:11234` | mlx-serve route target |
 | `LLM_PROXY_TOKEN` | — | Optional client gate (see above) |

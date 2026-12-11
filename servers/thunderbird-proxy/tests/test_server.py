@@ -469,7 +469,7 @@ class TestBodyValidation(unittest.TestCase):
 
 class TestConfig(unittest.TestCase):
     def test_defaults(self) -> None:
-        env = {"PROXY_PORT": "", "COMMAND_TIMEOUT": "", "ALLOWED_SENDERS": "", "ATTACHMENT_MAX_BYTES": ""}
+        env = {"PORT": "", "COMMAND_TIMEOUT": "", "ALLOWED_SENDERS": "", "ATTACHMENT_MAX_BYTES": ""}
         with patch.dict(os.environ, env, clear=False):
             module = importlib.reload(config)
         self.assertEqual(module.PORT, 8090)
@@ -479,7 +479,7 @@ class TestConfig(unittest.TestCase):
 
     def test_env_overrides(self) -> None:
         env = {
-            "PROXY_PORT": "9999",
+            "PORT": "9999",
             "COMMAND_TIMEOUT": "5",
             "ALLOWED_SENDERS": "a@b.c, d@e.f",
             "ATTACHMENT_MAX_BYTES": "1024",

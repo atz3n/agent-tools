@@ -118,14 +118,14 @@ class TestConfiguration(unittest.TestCase):
         self.assertEqual(config.PORT, 8087)
 
     def test_custom_port_from_env(self) -> None:
-        """PORT should be configurable via PROXY_PORT env var."""
-        with patch.dict(os.environ, {'PROXY_PORT': '9999'}):
+        """PORT should be configurable via PORT env var."""
+        with patch.dict(os.environ, {'PORT': '9999'}):
             # PORT is evaluated at module import time, so we need to reload
             import importlib
             importlib.reload(config)
             self.assertEqual(config.PORT, 9999)
             # Restore original
-            patch.dict(os.environ, {'PROXY_PORT': '8087'}).start()
+            patch.dict(os.environ, {'PORT': '8087'}).start()
             self.addCleanup(lambda: importlib.reload(config))
 
     def test_empty_session_timeout_falls_back_to_default(self) -> None:

@@ -12,7 +12,7 @@ import time
 # Configuration
 # ---------------------------------------------------------------------------
 
-PORT = int(os.environ.get("PROXY_PORT") or "8089")
+PORT = int(os.environ.get("PORT") or "8089")
 # Inside Docker the image must bind all interfaces; compose's 127.0.0.1 port
 # mapping provides the localhost-only publish. Set BIND_HOST=127.0.0.1 when
 # running the server directly on a host.

@@ -230,7 +230,7 @@ curl -s -H "$AUTH" -X DELETE localhost:8090/folders/<folderId>
 
 | Var | Default | Meaning |
 |-----|---------|---------|
-| `PROXY_PORT` | `8090` | listen port |
+| `PORT` | `8090` | listen port |
 | `BIND_HOST` | `0.0.0.0` (Docker) | set `127.0.0.1` when running on a host |
 | `THUNDERBIRD_PROXY_TOKEN` | — **required** | agent-face secret; startup exits without it |
 | `THUNDERBIRD_ADDON_TOKEN` | — **required** | add-on-face secret (separate so a leak on one face cannot use the other) |

@@ -14,7 +14,7 @@ import time
 
 TARGET = "https://api.github.com"
 TOKEN = os.environ.get("GITHUB_PERSONAL_ACCESS_TOKEN", "")
-PORT = int(os.environ.get("PROXY_PORT") or "8086")
+PORT = int(os.environ.get("PORT") or "8086")
 # Inside Docker the image must bind all interfaces; compose's 127.0.0.1 port
 # mapping provides the localhost-only publish. Set BIND_HOST=127.0.0.1 when
 # running the server directly on a host.
