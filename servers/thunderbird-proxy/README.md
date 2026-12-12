@@ -40,7 +40,8 @@ The proxy therefore has two faces:
   add-on sends through a compose window instead — the window flashes open and
   closes itself once the message is away.
 - The proxy in Docker (like the other servers) — the add-on connects to the
-  published loopback port `127.0.0.1:8090`.
+  published loopback port `127.0.0.1:8090`; an agent container connects to
+  `http://thunderbird-proxy:8090` on the shared `pia-network`.
 
 Thunderbird ships no machine-readable spec for its add-on APIs, so this repo
 keeps its own record: [`specs/thunderbird/thunderbird-api.md`](specs/thunderbird/thunderbird-api.md)
@@ -229,7 +230,7 @@ curl -s -H "$AUTH" -X DELETE localhost:8090/folders/<folderId>
 
 | Var | Default | Meaning |
 |-----|---------|---------|
-| `PROXY_PORT` | `8090` | listen port |
+| `PORT` | `8090` | listen port |
 | `BIND_HOST` | `0.0.0.0` (Docker) | set `127.0.0.1` when running on a host |
 | `THUNDERBIRD_PROXY_TOKEN` | — **required** | agent-face secret; startup exits without it |
 | `THUNDERBIRD_ADDON_TOKEN` | — **required** | add-on-face secret (separate so a leak on one face cannot use the other) |
@@ -273,8 +274,12 @@ from the xpi it writes to `dist/`.
   cannot verify, so a process that squats the port while the proxy is down
   (or a wrong URL in the options) cannot feed it commands — and it captures
   only the add-on token, which is worthless on the agent face.
-- The compose file publishes on `127.0.0.1` only. Do not widen that without
-  adding TLS or a tunnel.
+- The compose file publishes on `127.0.0.1` only. That publish describes the
+  host's face: joining `pia` lets **any container on that network** reach this
+  service by name whatever the publish says, so the agent token — not the
+  bind address — is the boundary for container callers. Keep
+  `ALLOWED_SENDERS` tight, and do not widen the publish without adding TLS or
+  a tunnel.
 - Nothing is persisted: commands and results only live in the in-memory
   queue; no message content touches disk. Attachment bytes ride that queue
   whole (no streaming), bounded per request by `ATTACHMENT_MAX_BYTES`.

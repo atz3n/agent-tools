@@ -8,11 +8,11 @@ This skill provides instructions for calling the GitHub PR proxy server directly
 
 ## Network Note
 
-Agents may run inside a Docker container where `localhost` points to the container itself, not the host. Detect your environment and set `PROXY` automatically:
+Agents may run inside a Docker container, where `localhost` is the container itself. Such a container shares the `pia-network` network with the services and reaches it by container name:
 
 ```bash
 if [ -f /.dockerenv ] || grep -qE 'docker|kubepods|lxc' /proc/1/cgroup 2>/dev/null; then
-  PROXY="http://host.docker.internal:8086"
+  PROXY="http://gh-proxy:8086"
 else
   PROXY="http://localhost:8086"
 fi

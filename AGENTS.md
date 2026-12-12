@@ -63,6 +63,11 @@ Agent → curl → localhost:8089 (llm-proxy)     → openrouter.ai / local mode
 Agent → curl → localhost:8090 (thunderbird-proxy) → command queue ← long-poll ← Thunderbird add-on
 ```
 
+Those are the host's addresses. An agent running in a container — every `pia`
+session — is on the `pia-network` network with the services and dials the container name
+instead (`http://llm-proxy:8089`, `http://gh-proxy:8086`, …); the host's published
+ports are not a route a container can take. `pia doctor` reports the topology.
+
 All five services use a package-based structure (`github_proxy/`, `odoo_proxy/`, `tasks_server/`, `llm_proxy/`, `thunderbird_proxy/`) with separate `config.py`, `whitelist.py`, and `server.py` modules, `python:3.14-alpine` base images, and run via Docker Compose.
 
 ---
@@ -74,14 +79,17 @@ All five services use a package-based structure (`github_proxy/`, `odoo_proxy/`,
 - **Package-based structure**: each proxy is a Python package with `config.py` (configuration and logging), `whitelist.py` (endpoint patterns — for llm-proxy a per-route table: prefix → upstream + method/path whitelist), and `server.py` (HTTP handler), plus per-service modules: odoo-proxy's `session.py`, tasks-server's `storage.py`, thunderbird-proxy's `bridge.py` (the in-memory command queue bridging agent requests to the add-on).
 - **No external dependencies**: all code uses only the Python stdlib.
 - **Endpoint whitelisting**: all services match paths against compiled regexes; a non-matching path returns 404 with a uniform `{"error": "..."}` body, and a whitelisted path reached with a method it does not serve returns 405. Which methods each service implements, and where it deviates from those two defaults (a path/method pair it answers 404 for, a method with no handler at all, CORS preflights), is documented per service in its `README.md`.
-- **Configuration via env vars**: `PROXY_PORT` and `BIND_HOST` on all five, plus per-service vars listed in each server's `README.md`. Credentials are loaded from `secrets/` files by the Docker scripts and passed as env vars.
+- **Configuration via env vars**: `PORT` and `BIND_HOST` on all five, plus per-service vars listed in each server's `README.md`. Credentials are loaded from `secrets/` files by the Docker scripts and passed as env vars.
 - **Graceful shutdown**: all servers register SIGTERM/SIGINT handlers; the handler dispatches `server.shutdown()` to a short-lived background thread (calling it on the signal handler's own thread deadlocks against `serve_forever()`), and all five run `ThreadingHTTPServer` with `daemon_threads` so concurrent clients never head-of-line-block and in-flight requests can't block shutdown.
 - **Logging**: all requests log to `stderr` in format `[proxy] <ISO-8601> <METHOD> <PATH> <STATUS> from <IP>`.
 
 ### Docker
 
 - All five services use `python:3.14-alpine` base images.
-- Docker Compose files bind to `127.0.0.1` to avoid exposing ports to the host network.
+- Docker Compose files publish on `127.0.0.1`: that is the host's face. Containers
+  reach a service by its `container_name` over the shared `pia-network`, which each
+  `run-docker.sh` creates before compose starts (compose declares it `external: true`,
+  so no project removes it). Subnet `10.197.0.0/16`, override with `PIA_NETWORK_SUBNET`.
 - Build scripts use `docker compose -p <project-name>` for project-scoped container naming.
 - Each server has scripts for: `build-docker.sh`, `run-docker.sh`, `pause-docker.sh` (compose `stop` — stops without removing), `stop-docker.sh`, `lint-project.sh`, `test-project.sh`, `coverage-project.sh`, `clean-project.sh`.
 
@@ -107,7 +115,7 @@ All five services use a package-based structure (`github_proxy/`, `odoo_proxy/`,
 
 Skills are markdown files (`SKILL.md`) organized under `skills/<feature>/<name>/`; they teach agents how to call the proxies via `curl`. The catalog of what exists is in [README.md](README.md), "Agent Skills".
 
-- A skill that reaches a proxy must auto-detect whether it runs inside a container (`.dockerenv` / cgroup checks) and switch between `localhost` and `host.docker.internal`, so the same file works interactively on the host and inside a `pia` container.
+- A skill that reaches a proxy must auto-detect whether it runs inside a container (`.dockerenv` / cgroup checks) and switch between `localhost` and the service's container name on the `pia-network` network, so the same file works interactively on the host and inside a `pia` container.
 - Keep the feature subfolder when installing — the flat layout risks skill-name shadowing:
 
   ```bash
@@ -198,5 +206,5 @@ edit.
 - The odoo-proxy credentials are stored as files in `secrets/` (gitignored) and injected into backend requests internally — agents never see them.
 - The tasks-server has no secrets; it writes task files to a local volume (`/data/tasks/`).
 - The llm-proxy OpenRouter key is stored as a file in `secrets/` (gitignored) and injected into backend requests internally — agent containers configured against the proxy never hold a provider key. The proxy is intentionally unauthenticated by default (localhost-only publish, single-user host, agents you control); pair it with a dedicated openrouter key carrying a small per-key spend limit, and set `LLM_PROXY_TOKEN` before the host is shared or the port is reachable beyond localhost.
-- The thunderbird-proxy's three secrets are stored as files in `secrets/` (gitignored) and are **mandatory**; the add-on's options page holds the add-on token and the response secret (never the agent token). The agent token exposes your mailboxes (read, send as you) to anything that can reach port 8090, so the compose file publishes loopback-only and `ALLOWED_SENDERS` can restrict recipients.
+- The thunderbird-proxy's three secrets are stored as files in `secrets/` (gitignored) and are **mandatory**; the add-on's options page holds the add-on token and the response secret (never the agent token). The agent token exposes your mailboxes (read, send as you) to anything that can reach port 8090 — which includes every container on the shared `pia-network`, whatever the publish — so the compose file publishes loopback-only to the host and `ALLOWED_SENDERS` can restrict recipients.
 - All proxies reject non-whitelisted endpoints, minimizing the attack surface.

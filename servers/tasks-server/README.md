@@ -112,6 +112,8 @@ The web UI is available at `http://localhost:8088/ui`.
 ## Task storage
 
 Tasks are stored under `/data/tasks/` (configurable via `TASKS_DIR` env var). The server binds `0.0.0.0` inside Docker (the compose mapping publishes `127.0.0.1` only); set `BIND_HOST=127.0.0.1` when running directly on a host.
+
+**Addressing.** A container reaches this service as `http://tasks-server:8088` on the shared `pia-network`; a host caller uses `http://localhost:8088`. The compose `container_name` is the address skills and agents resolve, so renaming it breaks them; the loopback publish is the host face, never the container face. `scripts/run-docker.sh` creates `pia-network` (subnet `10.197.0.0/16`, override with `PIA_NETWORK_SUBNET`) before compose starts.
 File names follow the ``{id:03d}_{title}.md`` pattern (e.g. ``001_fix-login.md``)
 for easy manual discovery.  The directory structure is:
 

@@ -3,11 +3,12 @@
  * inference wiring.
  *
  * Registers both providers that reach inference through the llm-proxy
- * (default: http://host.docker.internal:8089), so no models.json is needed
+ * (default: http://llm-proxy:8089), so no models.json is needed
  * and the proxy base URL is configured once:
  *
  *   LLM_PROXY_URL    llm-proxy base URL (appended with /openrouter/v1 and
- *                    /mlx-serve/v1). Default: http://host.docker.internal:8089
+ *                    /mlx-serve/v1). Default: http://llm-proxy:8089, the
+ *                    container name agents resolve on the shared network
  *   LLM_PROXY_TOKEN  optional shared-secret gate, must match the proxy's
  *                    LLM_PROXY_TOKEN. Sent as the Bearer credential on every
  *                    request; the proxy validates it, then injects the real
@@ -46,7 +47,7 @@ import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const PROVIDER_ID = "mlx-serve";
-const BASE = process.env.LLM_PROXY_URL ?? "http://host.docker.internal:8089";
+const BASE = process.env.LLM_PROXY_URL ?? "http://llm-proxy:8089";
 const BASE_URL = `${BASE}/mlx-serve/v1`;
 const CATALOG_URL = `${BASE_URL}/models`;
 
@@ -55,7 +56,7 @@ const PROXY_TOKEN = process.env.LLM_PROXY_TOKEN ?? "none";
 
 /** Cap on how long one load-time catalog fetch attempt may delay pi startup. */
 const STARTUP_FETCH_TIMEOUT_MS = 5000;
-/** Attempts for the load-time fetch — absorbs Docker's lost first DNS query for host.docker.internal. */
+/** Attempts for the load-time fetch — absorbs a proxy that is still starting. */
 const STARTUP_FETCH_ATTEMPTS = 2;
 
 /** Fallbacks for catalog entries that omit budget/context metadata. */
@@ -124,6 +125,16 @@ async function fetchCatalog(signal: AbortSignal): Promise<Model<"openai-completi
 	return models.sort((a, b) => ready(a.id) - ready(b.id) || a.id.localeCompare(b.id));
 }
 
+/** undici wraps a failed connect in a TypeError; the reason lives on `cause`. */
+function describeError(error: unknown): string {
+	if (!(error instanceof Error)) return String(error);
+	const cause = error.cause instanceof Error ? error.cause.message : "";
+	return cause ? `${error.name}: ${error.message} (${cause})` : `${error.name}: ${error.message}`;
+}
+
+/** A name that does not resolve is a topology fact, not a slow start. */
+const UNRESOLVED_HOST = /ENOTFOUND|EAI_AGAIN|getaddrinfo/;
+
 /** Async factory: pi waits for it, so the baseline catalog is ready for startup model selection. */
 export default async function (pi: ExtensionAPI): Promise<void> {
 	// openrouter: override ONLY the endpoint of pi's built-in provider. The
@@ -149,8 +160,13 @@ export default async function (pi: ExtensionAPI): Promise<void> {
 			// baseline; interactive refreshes fill the list once it is reachable.
 			// Log it — pi's "Could not restore model" warning later would
 			// otherwise have no trace of why the list is empty.
-			const message = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+			const message = describeError(error);
 			console.error(`[llm-proxy] baseline catalog fetch failed (attempt ${attempt}/${STARTUP_FETCH_ATTEMPTS}): ${message}`);
+			if (attempt === STARTUP_FETCH_ATTEMPTS && UNRESOLVED_HOST.test(message)) {
+				const host = new URL(BASE).hostname;
+				console.error(`[llm-proxy] '${host}' does not resolve: this container is not on the network the services are on.`);
+				console.error(`[llm-proxy] On the host: 'pia doctor' reports the network and its fix.`);
+			}
 		}
 	}
 

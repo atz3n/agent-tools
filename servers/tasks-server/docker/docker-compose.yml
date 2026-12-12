@@ -1,17 +1,19 @@
 networks:
-  tasks-server-network:
-    external: false
+  # Shared with agent containers, which reach this service by its container name.
+  # Created by scripts/run-docker.sh (or by pia); compose never removes it.
+  pia-network:
+    external: true
 services:
   tasks-server:
     image: tasks-server
     container_name: tasks-server
     restart: unless-stopped
     networks:
-      - tasks-server-network
+      - pia-network
     ports:
       - 127.0.0.1:8088:8088
     environment:
-      - PROXY_PORT=8088
+      - PORT=8088
       - TASKS_DIR=/data/tasks/
     volumes:
       - ./../data:/data/tasks/

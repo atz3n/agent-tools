@@ -36,6 +36,7 @@ to mount: `docker` calls simply fail, which is the fully-contained mode.
 | `--ssh` | `-v $SSH_AUTH_SOCK:/tmp/ssh-agent.sock` + `-e SSH_AUTH_SOCK=/tmp/ssh-agent.sock` (never `:ro` — connecting to a unix socket needs write access to it) |
 | `--docker` / `--docker-mount` | `--net container:NAME-dind` + `-e DOCKER_HOST=tcp://127.0.0.1:2375`, no socket mount |
 | `--docker-host` | `-v <DOCKER_SOCKET>:/var/run/docker.sock` |
+| (always, except a `--docker` agent) | `--network pia-network` — the network the services live on. A `--docker` agent has no namespace of its own and inherits the daemon's, which is joined there |
 | `-e NAME[=value]` | label: `pia.user-env=<specs, \x1f-joined>` (only when `-e` is used) — the `pia restart` env carry-over source; bare `NAME` specs re-resolve against the host on recreate |
 | (always) | labels: `com.docker.compose.project=pia`, `config-hash=…`, and for daemons `pia-role=dind`, `pia-parent=NAME`, `pia-dind-mounts=<ws>` |
 
@@ -45,6 +46,23 @@ groups every session. `pia stop/rm/restart/clean` resolve daemon siblings
 through the `pia-parent` label (name convention is only a fallback), so
 `stop`/`rm` never leave a daemon behind and `clean` never removes a running
 agent's daemon.
+
+The topology this produces — one network, and the one tier that is not on it:
+
+```mermaid
+flowchart TB
+    subgraph PIA["pia-network — 10.197.0.0/16, embedded DNS"]
+        SVC["the five services<br/>address = compose container_name<br/>their only address"]
+        AG["pia-foo<br/>plain agent"]
+        DNS["pia-foo-dind<br/>daemon's namespace<br/>(a --docker agent shares it)"]
+        NC["nested container<br/>its own namespace<br/>no endpoint here, no resolver"]
+    end
+    AG -- "http://llm-proxy:8089" --> SVC
+    DNS -- "same names, same network" --> SVC
+    NC -. "FORWARD: dropped on the subnet (§4.1)" .-> SVC
+    classDef fence fill:#ffe0e0,stroke:#b03030
+    class NC fence
+```
 
 ---
 
@@ -202,7 +220,55 @@ Creation sequence (`start_dind_sibling`, always **before the agent exists**):
    (created from the current image id — see §5).
 5. `harden_dind_toolchain()` — `chattr +i` on the binaries that only exist
    post-startup (the dind machinery downloads containerd during boot).
-6. Only then is the agent container created/started.
+6. `apply_dind_fence()` — the nested fence (§4.1). Rules belong to the daemon's
+   network namespace and die with it, so this runs on every bring-up path, not
+   only on creation.
+7. Only then is the agent container created/started.
+
+### 4.1 The nested fence (`apply_dind_fence`)
+
+A `--docker` agent shares the daemon's namespace, but a container it builds gets
+one of its own — and that one has a route to the service network. The fence is
+one rule in the daemon's `FORWARD` chain:
+
+```
+iptables -I FORWARD -d <PIA_NETWORK_SUBNET> -j DROP
+```
+
+Nested traffic crosses that chain; the agent's own traffic does not, because it
+originates in the namespace rather than being forwarded through it. So the agent
+keeps reaching `llm-proxy:8089` while what it builds inside the daemon cannot
+reach anything on `pia-network`. The rule is installed test-then-insert and
+prunes any drop left from another subnet, so re-running it — and changing
+`PIA_NETWORK_SUBNET` — leaves exactly one, and it is re-applied whenever a daemon
+is started: after `docker stop`/`start` the namespace is gone and with it every
+rule.
+
+**What the rule covers, and what it cannot.** Each service joins `pia-network` and
+nothing else, so the fenced CIDR names the only address a nested container could
+aim at it, and the publish is bound to a loopback the nested namespace does not
+own. What no single rule can cover is everything outside that subnet: the nested
+tier keeps its own outbound routes, and a container attached to a second network
+would have an address the rule does not name — the reason the compose files stop
+short of giving them one.
+
+What the rule is not: a containment boundary the daemon's owner cannot undo.
+It is a route rule inside a namespace the agent's own daemon controls, and on
+plain runc that daemon is host-kernel root (issue #34 covers that blast radius).
+Where a sysbox or gVisor runtime exists it is the boundary, and the insert may be
+refused there for lack of `CAP_NET_ADMIN` — which is a warning, not a refusal,
+precisely because the runtime already contains what the fence would.
+
+The nested exception, when a build genuinely needs a service *by its name on the
+network*: drop the rule for that session's daemon and put the address in the
+nested run yourself —
+
+```bash
+docker exec pia-NAME-dind iptables -D FORWARD -d 10.197.0.0/16 -j DROP
+```
+
+It comes back on the next daemon start, which is the point: the exception is
+per-session and never silent.
 
 **Image**: `pia-dind:guard-v<N>` — a thin image built by
 `scripts/build-docker.sh` from `docker/pia-dind/` (context = that folder),
@@ -646,6 +712,10 @@ install, from a client holding **nothing but the daemon's TCP API**:
 | `ssh-add -l` in the container: `Error connecting to agent: Connection refused`, but `/tmp/ssh-agent.sock` exists | The mount holds the socket inode from creation time and the agent behind it is gone. `pia restart NAME --ssh` re-binds it (conversation carried over, container filesystem reset) — and only if the host agent is alive: check `SSH_AUTH_SOCK=$SSH_AUTH_SOCK ssh-add -l` on the host first |
 | `pia` warns `No ssh-agent answers <path>` | The host `SSH_AUTH_SOCK` points at a leftover socket file (previous ssh session, reloaded remote window, restarted agent). Start/reconnect an agent, or point `SSH_AUTH_SOCK` at the live one, then `pia restart NAME --ssh` |
 | `run NAME --ssh` warns `--ssh cannot be applied to it` | The container was created without the socket and Docker cannot add a mount afterwards. `pia restart NAME --ssh` re-creates it with one |
+| `ENOTFOUND llm-proxy` (or the extension's "'llm-proxy' does not resolve") | The container is not on the `pia-network` network the services are on — an agent created before it existed. `pia doctor` lists them; recreate with `pia rm NAME` + `pia run NAME …` |
+| `ENOTFOUND llm-proxy` and `pia doctor` says no container named `llm-proxy` is on the network | The **service** is off the network (manual disconnect, or a container recreated outside its own scripts): `docker network connect pia-network llm-proxy`, or bring it up with `servers/llm-proxy/scripts/run-docker.sh`. Same holds for any other service name an agent cannot resolve |
+| `pia doctor` reports a daemon without a fence | The rule set died with the namespace (a manual `docker start`, a daemon started outside pia). `pia doctor fix network` re-applies it on every running daemon |
+| A **nested** container cannot reach anything on `pia-network` | By design — the fence (§4.1). Its own exception recipe is there too |
 
 ---
 

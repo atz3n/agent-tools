@@ -33,6 +33,8 @@ info:
     ADDON_POLL_WAIT (30 s) — no client parameter shortens it.
 servers:
   - url: http://localhost:8090
+  - url: http://thunderbird-proxy:8090
+    description: From a container on the shared 'pia-network' network
 security:
   - bearerToken: []
 paths:

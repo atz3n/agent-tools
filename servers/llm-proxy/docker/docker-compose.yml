@@ -1,20 +1,24 @@
 networks:
-  llm-proxy-network:
-    external: false
+  # Shared with agent containers, which reach this service by its container name.
+  # Created by scripts/run-docker.sh (or by pia); compose never removes it.
+  pia-network:
+    external: true
 services:
   llm-proxy:
     image: llm-proxy
     container_name: llm-proxy
     restart: unless-stopped
     networks:
-      - llm-proxy-network
+      - pia-network
     ports:
       - 127.0.0.1:8089:8089
-    # So the mlx-serve route can reach a model server on the host, also on Linux.
+    # So the mlx-serve route can reach a model server on the host. Under rootless
+    # Docker this name resolves inside a namespace that does not hold the host's
+    # published ports — there the model server must be reachable by address.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      - PROXY_PORT=8089
+      - PORT=8089
       - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
       - LLM_PROXY_TOKEN=${LLM_PROXY_TOKEN:-}
       - MLX_SERVE_URL=${MLX_SERVE_URL:-}

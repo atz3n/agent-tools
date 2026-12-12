@@ -1,13 +1,15 @@
 networks:
-  odoo-proxy-network:
-    external: false
+  # Shared with agent containers, which reach this service by its container name.
+  # Created by scripts/run-docker.sh (or by pia); compose never removes it.
+  pia-network:
+    external: true
 services:
   odoo-proxy:
     image: odoo-proxy
     container_name: odoo-proxy
     restart: unless-stopped
     networks:
-      - odoo-proxy-network
+      - pia-network
     ports:
       - 127.0.0.1:8087:8087
     environment:
@@ -16,4 +18,4 @@ services:
       - ODOO_USER=${ODOO_USER}
       - ODOO_PASSWORD=${ODOO_PASSWORD}
       - ODOO_SESSION_TIMEOUT=${ODOO_SESSION_TIMEOUT:-2700}
-      - PROXY_PORT=8087
+      - PORT=8087

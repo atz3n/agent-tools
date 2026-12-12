@@ -230,7 +230,7 @@ class TestConfiguration(unittest.TestCase):
         importlib.reload(config)
 
     def test_defaults(self) -> None:
-        cfg = self._reload({"PROXY_PORT": "", "OPENROUTER_API_KEY": "", "LLM_PROXY_TOKEN": "",
+        cfg = self._reload({"PORT": "", "OPENROUTER_API_KEY": "", "LLM_PROXY_TOKEN": "",
                             "MLX_SERVE_URL": "", "LLM_UPSTREAM_TIMEOUT": "", "ALLOWED_MODELS": ""})
         self.assertEqual(cfg.PORT, 8089)
         self.assertEqual(cfg.OPENROUTER_API_KEY, "")
@@ -241,7 +241,7 @@ class TestConfiguration(unittest.TestCase):
 
     def test_env_overrides(self) -> None:
         cfg = self._reload({
-            "PROXY_PORT": "9099",
+            "PORT": "9099",
             "OPENROUTER_API_KEY": " sk-or-secret ",
             "LLM_PROXY_TOKEN": "gate-token",
             "MLX_SERVE_URL": "http://127.0.0.1:11234/",

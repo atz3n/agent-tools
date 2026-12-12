@@ -28,6 +28,10 @@ set -euo pipefail
 #   pia keep    [NAME] [SUFFIX] Protect a container from 'pia clean' (rename to pia-keep-*)
 #   pia unkeep  [NAME]          Remove the keep protection (rename back to pia-*)
 #   pia rename  [NAME] [NEW]    Rename a container
+#   pia doctor                  Report what is wrong with the setup (the service network
+#                               today); changes nothing, exits non-zero when it finds something
+#   pia doctor fix network      Rebuild the network on the configured subnet, moving its
+#                               containers without stopping any of them
 #
 # If NAME is omitted, a random name is generated (pia-XXXXXXXX).
 #
@@ -106,6 +110,13 @@ MONITOR_RAW_CHUNK="5"      # default capture chunk for 'pia monitor --raw'; '-i'
 DIND_SUFFIX="-dind"               # suffix of an agent's throwaway daemon container
 DIND_IMAGE_DEFAULT="pia-dind"     # built daemon image (tag = guard version); PIA_DIND_IMAGE overrides fully
 DIND_WS_TARGET="/workspace"       # where 'dind-mount' exposes the workspace inside the daemon
+# The network agent containers and the service containers share. On it Docker's
+# resolver answers for container names; the default bridge has none, and the
+# host's published ports are not a route a container can take. The subnet is
+# declared because nested dockerd claims 172.17/172.18 inside its own
+# namespace, where a shadowed route silently un-routes the nested fence.
+NETWORK_NAME="pia-network"
+NETWORK_SUBNET="${PIA_NETWORK_SUBNET:-10.197.0.0/16}"
 ENV_SPECS=""                      # -e/--env specs for run/create/restart, one per line
 ENV_LABEL="pia.user-env"          # label stamping the container's user-supplied env specs
 ENV_LABEL_SEP=$'\x1f'             # unit separator packing multi-line specs into one label value
@@ -281,6 +292,11 @@ Commands:
   keep    [NAME] [SUFFIX]    Protect a container from 'pia clean' (rename to pia-keep-*)
   unkeep  [NAME]             Remove the keep protection (rename back to pia-*)
   rename  [NAME] [NEW]       Rename a container
+  doctor                  Report what is wrong with the setup (the service
+                            network today) and exit non-zero when anything is
+                            found; changes nothing
+  doctor fix network      Rebuild the 'pia-network' network on the configured subnet,
+                            moving its containers without stopping any of them
 
 If NAME is omitted, a random name is generated (pia-XXXXXXXX).
 
@@ -645,6 +661,66 @@ validate_mount_dir() {
     fi
 }
 
+# Containers reach the services by name on NETWORK_NAME. Nothing in pia may
+# assume a host address, a published port, or 'host.docker.internal'.
+
+# The subnet the network reports, empty when it does not exist.
+pia_network_subnet() {
+    docker network inspect "$NETWORK_NAME" \
+        -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null | head -n 1
+}
+
+pia_network_members() {
+    docker network inspect "$NETWORK_NAME" \
+        -f '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null
+}
+
+# Create the network when absent. Compose declares it external, so no compose
+# project owns it and none removes it. A second creator winning the race a
+# moment ago is the outcome we wanted, not an error.
+ensure_pia_network() {
+    local out
+    [ -n "$(pia_network_subnet)" ] && return 0
+    if out="$(docker network create --subnet "$NETWORK_SUBNET" "$NETWORK_NAME" 2>&1)"; then
+        return 0
+    fi
+    [ -n "$(pia_network_subnet)" ] && return 0
+    log_error "Cannot create network '${NETWORK_NAME}': ${out}"
+    return 1
+}
+
+# Names resolve on whatever subnet a network happens to have, so a mismatch is
+# fatal only where something matches on the CIDR: the nested fence. Hence
+# refusal for a --docker session, warning for a plain agent. Adopting an
+# existing network ignores the declared subnet, so the variable alone changes
+# nothing — the fixer rebuilds the network.
+pia_net_warned=""
+check_pia_network() {
+    local observed
+    observed="$(pia_network_subnet)"
+    if [ -z "$observed" ] || [ "$observed" = "$NETWORK_SUBNET" ]; then
+        return 0
+    fi
+    if dind_mode_active; then
+        log_error "Network '${NETWORK_NAME}' is on ${observed}; PIA_NETWORK_SUBNET expects ${NETWORK_SUBNET}."
+        log_error "Nested containers would route around their fence. Attached: $(pia_network_members)"
+        log_error "Repair it without stopping anything: $(basename "$0") doctor fix network"
+        return 1
+    fi
+    if [ -z "$pia_net_warned" ]; then
+        pia_net_warned="yes"
+        log_warn "Network '${NETWORK_NAME}' is on ${observed}, not ${NETWORK_SUBNET} — names still resolve; see '$(basename "$0") doctor'."
+    fi
+    return 0
+}
+
+# The gate before anything is created on the network.
+prepare_agent_network() {
+    ensure_pia_network || return 1
+    check_pia_network || return 1
+    return 0
+}
+
 # Build docker run arguments shared between run and restart
 # Outputs one argument per line for safe reassembly by callers
 build_docker_args() {
@@ -709,6 +785,12 @@ build_docker_args() {
             printf '%s\n' "-e" "DOCKER_HOST=tcp://127.0.0.1:2375"
             ;;
     esac
+
+    # The service network, except for a dind agent: it has no namespace of its
+    # own and inherits the daemon's, which is joined below.
+    if ! dind_mode_active; then
+        printf '%s\n' "--network" "$NETWORK_NAME"
+    fi
 
     # User environment (-e/--env, repeatable). Specs go to docker verbatim:
     # 'NAME=VALUE' sets it, bare 'NAME' forwards the host's value.
@@ -1066,6 +1148,10 @@ dind_create_args() {
         echo "${workspace}:${DIND_WS_TARGET}:rprivate"
     fi
 
+    # The network the services are on. The agent shares this netns and
+    # therefore this /etc/hosts, so its names come from here too.
+    printf '%s\n' "--network" "$NETWORK_NAME"
+
     # Loopback-only and never published; anything in the agent's netns controls
     # THIS daemon — accepted, the agent owns it. DOCKER_TLS_CERTDIR='' plus
     # --tls=false is the explicit intent dockerd demands for an
@@ -1094,6 +1180,42 @@ dind_create_args() {
 # Create (or revive) the throwaway daemon sibling of an agent and wait until
 # its API answers; workspace argument: see dind_create_args. An agent must
 # never be able to spawn its own daemon — only the CLI creates one.
+dind_fence_present() {
+    docker exec "$1" iptables -C FORWARD -d "$NETWORK_SUBNET" -j DROP > /dev/null 2>&1
+}
+
+# Nested traffic crosses the daemon's FORWARD chain; the agent sharing that
+# namespace never does, which is what makes the drop a fence rather than a cut.
+# Rules die with the namespace, so every bring-up re-applies them — and prunes a
+# drop left from a subnet nobody configured. Only rules of exactly this shape,
+# because the chain also carries the nested engine's own rules.
+install_dind_fence() {
+    local dind="$1" dest
+    dind_fence_present "$dind" ||
+        docker exec "$dind" iptables -I FORWARD -d "$NETWORK_SUBNET" -j DROP > /dev/null 2>&1
+    for dest in $(docker exec "$dind" iptables -S FORWARD 2>/dev/null | awk '$1=="-A" && $2=="FORWARD" && $3=="-d" && $5=="-j" && $6=="DROP"{print $4}'); do
+        [ "$dest" = "$NETWORK_SUBNET" ] ||
+            docker exec "$dind" iptables -D FORWARD -d "$dest" -j DROP > /dev/null 2>&1
+    done
+    dind_fence_present "$dind"
+}
+
+# The insert needs CAP_NET_ADMIN in the daemon's namespace: the privileged
+# plain-runc daemon has it, a sandboxed runtime may not, and there the runtime
+# is the containment instead (its own blast radius: docs/docker.md, issue #34).
+apply_dind_fence() {
+    local dind="$1" runtime
+    install_dind_fence "$dind" && return 0
+    runtime="$(detect_dind_runtime)"
+    if [ -n "$runtime" ]; then
+        log_warn "Nested-container fence not installed on '${dind}' — the ${runtime} runtime is the boundary there."
+        return 0
+    fi
+    log_error "Cannot install the nested-container fence on '${dind}' (iptables refused)."
+    log_error "Containers built inside that daemon can reach every service on '${NETWORK_NAME}'."
+    return 1
+}
+
 start_dind_sibling() {
     local name="$1"
     local workspace="${2:-}"
@@ -1128,6 +1250,7 @@ start_dind_sibling() {
             fi
             if wait_dind_ready "$dind"; then
                 if dind_guard_ok "$dind"; then
+                    apply_dind_fence "$dind" || return 1
                     return 0
                 fi
                 # Stale policy (older image), or a tampered/unguarded layer:
@@ -1183,6 +1306,11 @@ start_dind_sibling() {
     if ! dind_guard_ok "$dind"; then
         log_error "Daemon '${dind}' does not carry guard v$(dind_guard_version) — refusing to use it."
         log_error "Image '${image}' is not a built pia-dind image (PIA_DIND_IMAGE override?)."
+        docker stop "$dind" > /dev/null 2>&1 || true
+        docker rm "$dind" > /dev/null 2>&1 || true
+        return 1
+    fi
+    if ! apply_dind_fence "$dind"; then
         docker stop "$dind" > /dev/null 2>&1 || true
         docker rm "$dind" > /dev/null 2>&1 || true
         return 1
@@ -1286,6 +1414,9 @@ ensure_dind_siblings_started() {
             continue
         fi
         [ -n "$ready" ] || log_warn "Daemon '${s}' is running but its API is not answering."
+        if [ -n "$ready" ] && dind_guard_ok "$s"; then
+            apply_dind_fence "$s" || return 1
+        fi
     done
     # Agent created against a sibling that no longer exists: docker calls
     # inside would fail with a confusing connection error — say it plainly.
@@ -1658,6 +1789,7 @@ cmd_create() {
 
     # --docker modes: validate, warn loudly for 'socket', and bring up the
     # throwaway daemon BEFORE the agent — the agent joins its netns.
+    prepare_agent_network || exit 1
     prepare_dind_daemon "$name" || exit 1
 
     log_info "Creating agent container '${name}' from image '${IMAGE_NAME}' (not started)..."
@@ -1793,6 +1925,7 @@ cmd_run() {
 
     # --docker modes: validate, warn loudly for 'socket', and bring up the
     # throwaway daemon BEFORE the agent — the agent joins its netns.
+    prepare_agent_network || exit 1
     prepare_dind_daemon "$name" || exit 1
 
     log_info "Starting agent container '${name}' from image '${IMAGE_NAME}'..."
@@ -2158,6 +2291,10 @@ cmd_restart() {
     if [ -z "${ENV_SPECS:-}" ] && [ -n "$cur_user_env" ]; then ENV_SPECS="$cur_user_env"; fi
 
     # --docker modes (same order as 'run': daemon first, agent second)
+    prepare_agent_network || {
+        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
+        exit 1
+    }
     prepare_dind_daemon "$name" || {
         if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
         exit 1
@@ -3436,6 +3573,7 @@ cmd_ask() {
     local started_by_us=""
     if [ -n "$ephemeral" ]; then
         log_info "Creating one-shot container '${name}'..."
+        prepare_agent_network || exit 1
         if dind_mode_active; then
             start_dind_sibling "$name" "$DIND_WS" || exit 1
         fi
@@ -3731,6 +3869,124 @@ cmd_rename() {
 }
 
 
+# Read-only report of what this CLI depends on: one line per finding naming the
+# object and the command that repairs it, non-zero exit when anything was found.
+# Fixes are separate commands because their destructive cost differs per area —
+# moving a running container versus resetting a container filesystem.
+DOCTOR_FINDINGS=0
+
+# The name the image bakes as the inference route, so its absence from the
+# network is a session that cannot start rather than a detail.
+DOCTOR_INFERENCE_NAME="llm-proxy"
+
+# Whether a container reaches NETWORK_NAME. One sharing another container's
+# namespace has no endpoints of its own — its membership IS the peer's.
+container_on_network() {
+    local name="$1" mode
+    mode="$(docker container inspect -f '{{.HostConfig.NetworkMode}}' "$name" 2>/dev/null)"
+    case "$mode" in
+        container:*) name="${mode#container:}" ;;
+    esac
+    docker container inspect -f '{{with index .NetworkSettings.Networks "'"$NETWORK_NAME"'"}}yes{{end}}' \
+        "$name" 2>/dev/null | grep -qx yes
+}
+
+doctor_finding() {
+    log_error "$*"
+    DOCTOR_FINDINGS=$((DOCTOR_FINDINGS + 1))
+}
+
+doctor_network() {
+    local observed name
+
+    observed="$(pia_network_subnet)"
+    if [ -z "$observed" ]; then
+        doctor_finding "Network '${NETWORK_NAME}' does not exist — 'pia doctor fix network'."
+    elif [ "$observed" != "$NETWORK_SUBNET" ]; then
+        doctor_finding "Network '${NETWORK_NAME}' is on ${observed}, PIA_NETWORK_SUBNET says ${NETWORK_SUBNET} — 'pia doctor fix network'."
+    fi
+
+    if [ -n "$observed" ] && ! pia_network_members | tr ' ' '\n' | grep -qx "$DOCTOR_INFERENCE_NAME"; then
+        doctor_finding "No container named '${DOCTOR_INFERENCE_NAME}' is on '${NETWORK_NAME}' — an agent cannot resolve inference: 'docker network connect ${NETWORK_NAME} ${DOCTOR_INFERENCE_NAME}', or servers/llm-proxy/scripts/run-docker.sh if it is not running."
+    fi
+
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        dind_fence_present "$name" \
+            || doctor_finding "Daemon '${name}' has no nested-container fence — 'pia doctor fix network'."
+    done < <(docker ps --filter "label=pia-role=dind" --format '{{.Names}}' 2>/dev/null)
+
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        container_on_network "$name" \
+            || doctor_finding "Container '${name}' is not on '${NETWORK_NAME}' — recreate it: 'pia rm ${name}' then 'pia run ${name} ...'."
+    done < <(pia_ps --filter status=running)
+}
+
+# Reconnect only what was found attached: which services belong on the network
+# is the compose files' decision, not this one. Nothing is stopped, recreated or
+# removed — a container holding no other network refuses to disconnect, and that
+# is reported rather than forced.
+doctor_fix_network() {
+    local observed members name
+
+    observed="$(pia_network_subnet)"
+    if [ "$observed" = "$NETWORK_SUBNET" ]; then
+        log_info "Network '${NETWORK_NAME}' is already on ${NETWORK_SUBNET}."
+    elif [ -z "$observed" ]; then
+        ensure_pia_network || return 1
+        log_info "Created network '${NETWORK_NAME}' on ${NETWORK_SUBNET}."
+    else
+        members="$(pia_network_members)"
+        log_info "Rebuilding '${NETWORK_NAME}' on ${NETWORK_SUBNET}; moving: ${members:-nothing}"
+        for name in $members; do
+            if ! docker network disconnect "$NETWORK_NAME" "$name" > /dev/null 2>&1; then
+                log_error "Cannot disconnect '${name}' — it may hold no other network. Stop it and run this again."
+                return 1
+            fi
+        done
+        if ! docker network rm "$NETWORK_NAME" > /dev/null 2>&1; then
+            log_error "Cannot remove network '${NETWORK_NAME}'."
+            return 1
+        fi
+        ensure_pia_network || return 1
+        for name in $members; do
+            if ! docker network connect "$NETWORK_NAME" "$name" > /dev/null 2>&1; then
+                log_error "Cannot reconnect '${name}' to '${NETWORK_NAME}'."
+                return 1
+            fi
+        done
+    fi
+
+    for name in $(docker ps --filter "label=pia-role=dind" --format '{{.Names}}' 2>/dev/null); do
+        apply_dind_fence "$name" || return 1
+    done
+}
+
+cmd_doctor() {
+    case "${1:-}" in
+        "")
+            doctor_network
+            if [ "$DOCTOR_FINDINGS" -gt 0 ]; then
+                log_error "${DOCTOR_FINDINGS} finding(s) above."
+                exit 1
+            fi
+            log_info "Network '${NETWORK_NAME}' is healthy."
+            ;;
+        fix)
+            case "${2:-}" in
+                network) doctor_fix_network ;;
+                *)
+                    log_error "Unknown fix area: ${2:-<none>}. The only area so far is 'network'."
+                    exit 1 ;;
+            esac ;;
+        *)
+            log_error "Unknown 'doctor' argument: $1"
+            exit 1 ;;
+    esac
+}
+
+
 cmd_resume() {
     local requested=""
 
@@ -3869,6 +4125,8 @@ case "$COMMAND" in
         cmd_unkeep "$@" ;;
     rename)
         cmd_rename "$@" ;;
+    doctor)
+        cmd_doctor "$@" ;;
     -h|--help|help)
         usage ;;
     *)

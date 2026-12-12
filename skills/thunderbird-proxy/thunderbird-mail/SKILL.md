@@ -10,11 +10,11 @@ Unlike the other proxies, this one **requires Thunderbird to be running** on the
 
 ## Network Note
 
-Agents may run inside a Docker container where `localhost` points to the container itself, not the host. Detect your environment and set `PROXY` automatically:
+Agents may run inside a Docker container, where `localhost` is the container itself. Such a container shares the `pia-network` network with the services and reaches it by container name:
 
 ```bash
 if [ -f /.dockerenv ] || grep -qE 'docker|kubepods|lxc' /proc/1/cgroup 2>/dev/null; then
-  PROXY="http://host.docker.internal:8090"
+  PROXY="http://thunderbird-proxy:8090"
 else
   PROXY="http://localhost:8090"
 fi

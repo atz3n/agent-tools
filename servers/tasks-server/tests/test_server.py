@@ -110,7 +110,7 @@ class TestConfiguration(unittest.TestCase):
         self.assertEqual(config.TASKS_DIR, "/data/tasks/")
 
     def test_custom_port_from_env(self) -> None:
-        with patch.dict(os.environ, {'PROXY_PORT': '9999'}):
+        with patch.dict(os.environ, {'PORT': '9999'}):
             import importlib
             importlib.reload(config)
             self.assertEqual(config.PORT, 9999)

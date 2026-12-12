@@ -56,6 +56,8 @@ info:
 servers:
   - url: http://localhost:8089
     description: Local llm-proxy (published on 127.0.0.1 by docker compose)
+  - url: http://llm-proxy:8089
+    description: From a container on the shared 'pia-network' network
 
 # Anonymous by default; bearer only when LLM_PROXY_TOKEN is set.
 security:

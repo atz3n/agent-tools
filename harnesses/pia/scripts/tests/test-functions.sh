@@ -387,6 +387,7 @@ echo -e "${YELLOW}=== SECTION 12: build_docker_args function ===${NC}"
 eval "$(sed -n '/^IMAGE_NAME=/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_mode_active()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 

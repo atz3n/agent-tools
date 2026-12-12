@@ -196,7 +196,8 @@ Re-read the draft and check:
 
 - **Default**: write the report to `incident-<short-slug>.md` in the current project and
   summarize the Brief in chat.
-- **File as issue** (when asked): file against the user's incidents repository via the GitHub
-  proxy on `localhost:8086`, following the `github-manage-issues` skill, with label `incident`
-  and the report as the body — metadata table + Brief visible, Full audit inside `<details>`.
-  If the proxy is not reachable, hand the user the markdown file and say how to file it.
+- **File as issue** (when asked): file against the user's incidents repository through the GitHub
+  proxy, following the `github-manage-issues` skill — which resolves the proxy's address for the
+  container or the host — with label `incident` and the report as the body: metadata table +
+  Brief visible, Full audit inside `<details>`. If the proxy is not reachable, hand the user the
+  markdown file and say how to file it.
