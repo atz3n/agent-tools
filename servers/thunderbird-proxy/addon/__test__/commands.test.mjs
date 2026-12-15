@@ -264,7 +264,7 @@ test("send/draft without attachments carry no attachments key at all (behaviour 
   });
   await commands.run("message.send", { to: ["a@b.c"], subject: "s", body: "t", attachments: [] });
   await commands.run("message.draft", { to: ["a@b.c"], subject: "s", body: "t" });
-  assert.equal("attachments" in seen[0], false); // [] ≡ absent (EC-8)
+  assert.equal("attachments" in seen[0], false); // [] ≡ absent
   assert.equal("attachments" in seen[1], false);
 });
 

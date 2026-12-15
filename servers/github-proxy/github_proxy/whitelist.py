@@ -6,7 +6,7 @@ from __future__ import annotations
 import re
 
 # ---------------------------------------------------------------------------
-# PR endpoint whitelist (compiled regex patterns)
+# PR endpoint whitelist
 # ---------------------------------------------------------------------------
 
 _PR_PATHS: list[str] = [
