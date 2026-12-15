@@ -799,7 +799,7 @@ class TestProxyForwarding(unittest.TestCase):
         """do_GET/HEAD/POST/PATCH/PUT/DELETE should each call _proxy with their method."""
         handler = self._make_handler('/user')
         calls: list[str] = []
-        handler._proxy = calls.append
+        handler._proxy = lambda method: calls.append(method)
         handler.do_GET()
         handler.do_HEAD()
         handler.do_POST()

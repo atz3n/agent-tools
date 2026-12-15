@@ -526,7 +526,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         self._capture_send(handler)
         handler._handle_task_update(1)
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
-        return handler.sent_status, body
+        return getattr(handler, "sent_status"), body
 
     def test_patch_invalid_status_rejected(self) -> None:
         status_code, body = self._patch_status('invented')
@@ -545,7 +545,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         handler.headers.replace_header('Content-Length', str(len(payload)))
         self._capture_send(handler)
         handler._handle_task_create()
-        self.assertEqual(handler.sent_status, 400)
+        self.assertEqual(getattr(handler, "sent_status"), 400)
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
         self.assertIn('invalid status', body['error'])
 
@@ -558,7 +558,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         self._capture_send(handler)
         handler._handle_task_create()
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
-        return handler.sent_status, body
+        return getattr(handler, "sent_status"), body
 
     def _patch_body(self, payload_obj: object) -> tuple[int, dict]:
         """PATCH a JSON body onto a fresh task and return (status, body)."""
@@ -570,7 +570,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         self._capture_send(handler)
         handler._handle_task_update(1)
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
-        return handler.sent_status, body
+        return getattr(handler, "sent_status"), body
 
     def test_post_nonstring_title_rejected(self) -> None:
         status_code, body = self._post_body({"title": 123})
@@ -1471,7 +1471,7 @@ class TestStorageEdgeCases(unittest.TestCase):
         """get_task must ignore stray files when scanning."""
         self._write_stray_file()
         task = storage.get_task(1)
-        self.assertIsNotNone(task)
+        assert task is not None
         self.assertEqual(task['title'], 'Real task')
 
     def test_delete_task_skips_non_task_files(self) -> None:
@@ -1497,7 +1497,7 @@ class TestRequestBodyValidation(unittest.TestCase):
         return handler
 
     def _call(self, handler: ProxyHandler, invoke: Any) -> tuple[int, dict]:
-        sent: list[tuple[int, dict]] = []
+        sent: list[tuple[int, Any]] = []
 
         def _send(status: int, data: dict | list) -> None:
             sent.append((status, data))
@@ -1718,8 +1718,8 @@ class TestDueDateFormat(unittest.TestCase):
             raw = json.dumps(body).encode()
             handler.rfile = io.BytesIO(raw)
             handler.headers.replace_header('Content-Length', str(len(raw)))
-            sent: list[tuple[int, dict]] = []
-            handler._send_json = lambda s, d: sent.append((s, d))
+            sent: list[tuple[int, Any]] = []
+            handler._send_json = lambda status, data: sent.append((status, data))
             handler._handle_task_create()
             return sent[0]
         finally:
@@ -1746,8 +1746,8 @@ class TestDueDateFormat(unittest.TestCase):
         raw = json.dumps({'due_date': 'tomorrow'}).encode()
         handler.rfile = io.BytesIO(raw)
         handler.headers.replace_header('Content-Length', str(len(raw)))
-        sent: list[tuple[int, dict]] = []
-        handler._send_json = lambda s, d: sent.append((s, d))
+        sent: list[tuple[int, Any]] = []
+        handler._send_json = lambda status, data: sent.append((status, data))
         handler._handle_task_update(1)
         self.assertEqual(sent[0][0], 400)
         self.assertEqual(sent[0][1]['error'], 'due_date must be a YYYY-MM-DD string or null')
@@ -1892,8 +1892,8 @@ class TestProjectNameCollision(unittest.TestCase):
         raw = json.dumps(body).encode()
         handler.rfile = io.BytesIO(raw)
         handler.headers.replace_header('Content-Length', str(len(raw)))
-        sent: list[tuple[int, dict]] = []
-        handler._send_json = lambda s, d: sent.append((s, d))
+        sent: list[tuple[int, Any]] = []
+        handler._send_json = lambda status, data: sent.append((status, data))
         handler_method(handler)
         return sent[0]
 
@@ -1946,8 +1946,8 @@ class TestDueDateCalendar(unittest.TestCase):
         raw = json.dumps(body).encode()
         handler.rfile = io.BytesIO(raw)
         handler.headers.replace_header('Content-Length', str(len(raw)))
-        sent: list[tuple[int, dict]] = []
-        handler._send_json = lambda s, d: sent.append((s, d))
+        sent: list[tuple[int, Any]] = []
+        handler._send_json = lambda status, data: sent.append((status, data))
         handler._handle_task_create()
         return sent[0]
 
@@ -1957,8 +1957,8 @@ class TestDueDateCalendar(unittest.TestCase):
         raw = json.dumps(body).encode()
         handler.rfile = io.BytesIO(raw)
         handler.headers.replace_header('Content-Length', str(len(raw)))
-        sent: list[tuple[int, dict]] = []
-        handler._send_json = lambda s, d: sent.append((s, d))
+        sent: list[tuple[int, Any]] = []
+        handler._send_json = lambda status, data: sent.append((status, data))
         handler._handle_task_update(1)
         return sent[0]
 

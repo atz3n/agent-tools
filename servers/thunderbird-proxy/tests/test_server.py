@@ -900,6 +900,7 @@ class TestHTTPServer(unittest.TestCase):
         self.assertEqual(status, 200)
         assert body is not None
         self.assertTrue(body["deleted"])
+        assert self.addon is not None
         for _ in range(100):
             if len(self.addon.seen) > 1:
                 break

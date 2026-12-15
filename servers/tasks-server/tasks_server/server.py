@@ -358,8 +358,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             status, ct = self._static_status(path.lstrip("/")), "text/css; charset=utf-8"
         elif path.startswith("/js/"):
             status, ct = self._static_status(path.lstrip("/")), "application/javascript"
-        elif _TASK_ID_RE.match(path):
-            m = _TASK_ID_RE.match(path)
+        elif (m := _TASK_ID_RE.match(path)):
             found = get_task(int(m.group(1))) is not None
             status, ct = (200 if found else 404), "application/json"
         else:

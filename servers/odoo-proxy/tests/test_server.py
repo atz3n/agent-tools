@@ -1066,9 +1066,9 @@ class TestProxyRouting(unittest.TestCase):
         """Run _proxy with all sub-handlers stubbed; return handler and call log."""
         handler = self._make_handler(method, path)
         calls: list[str] = []
-        handler._handle_task_data = lambda p: calls.append('data')
-        handler._handle_task_messages = lambda p: calls.append('messages')
-        handler._handle_task_message_post = lambda p: calls.append('message_post')
+        handler._handle_task_data = lambda params: calls.append('data')
+        handler._handle_task_messages = lambda params: calls.append('messages')
+        handler._handle_task_message_post = lambda params: calls.append('message_post')
         handler._proxy(method)
         return handler, calls
 
@@ -1123,7 +1123,7 @@ class TestProxyRouting(unittest.TestCase):
         """The query string should be parsed and passed to the sub-handler."""
         handler = self._make_handler('GET', '/task/data?id=42&x=1')
         seen: dict = {}
-        handler._handle_task_data = lambda p: seen.update(p)
+        handler._handle_task_data = lambda params: seen.update(params)
         handler._proxy('GET')
         self.assertEqual(seen.get('id'), ['42'])
 
@@ -1131,7 +1131,7 @@ class TestProxyRouting(unittest.TestCase):
         """do_GET/HEAD/POST/PATCH/PUT/DELETE should each call _proxy with their method."""
         handler = self._make_handler('GET', '/task/data')
         calls: list[str] = []
-        handler._proxy = calls.append
+        handler._proxy = lambda method: calls.append(method)
         handler.do_GET()
         handler.do_HEAD()
         handler.do_POST()
@@ -1216,7 +1216,7 @@ class TestUpstreamDecodeRobustness(unittest.TestCase):
 
     def _get_status_error_and_logs(self, handler: ProxyHandler, invoke: object) -> tuple[int, dict, list[str]]:
         status: dict = {}
-        handler.send_response = lambda s: status.update(s=s)
+        handler.send_response = lambda code, message=None: status.update(s=code)
         capture = _LogCapture()
         _server.logger.addHandler(capture)
         try:

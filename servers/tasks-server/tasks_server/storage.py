@@ -20,7 +20,6 @@ from datetime import datetime, timezone
 
 from . import config
 
-
 VALID_STATUSES: frozenset[str] = frozenset({"open", "in-progress", "on-hold", "done", "closed"})
 
 VALID_PRIORITIES: frozenset[str] = frozenset({"low", "medium", "high"})
