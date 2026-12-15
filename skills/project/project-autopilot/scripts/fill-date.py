@@ -33,7 +33,7 @@ def main() -> int:
         print(f"empty prompt file: {prompt_file}", file=sys.stderr)
         return 1
 
-    today = datetime.date.today().isoformat()  # == `date +%F`
+    today = datetime.date.today().isoformat()
     text = text.replace("AUTOPILOT_DATE", today).replace("<branch>", branch)
 
     expected = f"autopilot run {branch}, {today}"

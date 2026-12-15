@@ -26,7 +26,6 @@
 
 <!-- ── Layout ──────────────────────────────────────────── -->
 <div class="layout">
-  <!-- Sidebar -->
   <aside class="sidebar">
     <div class="sidebar-section">
       <div class="sidebar-title">Views</div>
@@ -61,9 +60,7 @@
     </div>
   </aside>
 
-  <!-- Main -->
   <main class="main">
-    <!-- Filters -->
     <div class="filters">
       <input type="text" class="search-input" id="search-input" placeholder="Search tasks…" oninput="renderTasks()">
       <select class="filter-select" id="filter-project" onchange="saveFilter('project', this.value); syncSidebarFromDropdown(); renderTasks()">
@@ -88,7 +85,6 @@
       <span class="task-count" id="task-count"></span>
     </div>
 
-    <!-- Task list -->
     <div class="task-list" id="task-list"></div>
   </main>
 </div>

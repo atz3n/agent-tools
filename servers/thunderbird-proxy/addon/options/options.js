@@ -1,5 +1,3 @@
-/* global browser, randomNonce, proofValid */
-
 const DEFAULTS = { proxyUrl: "http://127.0.0.1:8090", token: "", responseSecret: "", commandTimeoutSec: 60 };
 const TIMEOUT_LIMITS = { min: 5, max: 60 };
 

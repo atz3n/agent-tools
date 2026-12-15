@@ -1,16 +1,6 @@
-// Command handlers executed on behalf of the thunderbird-proxy.
-// The proxy only ever dispatches names from its closed command set; anything
-// else is refused here too, so the wire can never drive arbitrary code.
-// Upstream call shapes, the evidence behind every assumption below, and how to
-// re-verify it: specs/thunderbird/thunderbird-api.md.
-// Account and identity ids are strings upstream and nothing coerces them — pass
-// them through exactly as received; only message ids convert.
-/* global browser */
-
 const ProxyCommands = {
   handlers: {
     async "accounts.list"() {
-      // accounts.list(true) does not populate sub-folders; folder discovery is folders.query.
       const accounts = await browser.accounts.list();
       return { accounts: accounts.map(slimAccount) };
     },
@@ -27,19 +17,15 @@ const ProxyCommands = {
     },
 
     async "folders.create"(params) {
-      const parentId = await resolveFolderId(params); // parentFolderId arrives as folderId
+      const parentId = await resolveFolderId(params);
       const folder = await browser.folders.create(parentId, params.name);
       return { folder: slimFolder(folder) };
     },
 
     async "folders.update"(params) {
-      // Renaming onto an existing name can leave Thunderbird hanging on a
-      // conflict prompt that never resolves — refuse up front instead.
       const all = await browser.folders.query({});
       const target = all.find((f) => f.id === params.folder_id);
       if (!target || !target.path) throw new Error(`folder not found: ${params.folder_id}`);
-      // Slicing at the last '/' would lose the whole name of a folder whose
-      // path carries no delimiter.
       const ownName = String(target.name ?? "");
       if (!ownName || !target.path.endsWith(ownName)) {
         throw new Error(`cannot tell where '${params.folder_id}' lives — refusing to rename`);
@@ -50,26 +36,19 @@ const ProxyCommands = {
         (f) => f.id !== target.id && accountIdOf(f) === accountIdOf(target) && String(f.path ?? "").toLowerCase() === wanted
       );
       if (clash) throw new Error(`cannot rename to "${params.name}" — a folder already exists there`);
-      // folders.update only edits isFavorite — renaming is its own API.
       const folder = await browser.folders.rename(params.folder_id, params.name);
       return { folder: slimFolder(folder) };
     },
 
     async "folders.markRead"(params) {
-      // The only native set-level flag; a selection of ids has none, so that
-      // goes through messages.mark.
       const folderId = await resolveFolderId(params);
       await browser.folders.markAsRead(folderId);
       return { markedRead: true, folderId };
     },
 
     async "folders.delete"(params) {
-      // Deleting a folder deletes its whole subtree, so the subtree is derived
-      // from paths, never from a tree walk: a shrunken subtree would let nested
-      // mail be deleted.
       const all = await browser.folders.query({});
       const target = all.find((f) => f.id === params.folder_id);
-      // A path-less target would compute a "/" prefix and match every folder.
       if (!target || !target.path) throw new Error(`folder not found: ${params.folder_id}`);
       const targetAccount = accountIdOf(target);
       const prefix = `${target.path.toLowerCase()}/`;
@@ -95,7 +74,6 @@ const ProxyCommands = {
       const folderId = await resolveFolderId(params);
       const limit = clampCount(params.limit, 25, 200);
       const offset = clampCount(params.offset, 0, 100000);
-      // No maxCount option: page with continueList until the list id turns null.
       let page = await browser.messages.list(folderId, { sortType: "date", sortOrder: "descending" });
       let messages = page.messages;
       while (messages.length < offset + limit && page.id != null) {
@@ -117,8 +95,6 @@ const ProxyCommands = {
       } else if (params.account) {
         queryInfo.accountId = params.account;
       }
-      // The read-state filter property is named differently across builds;
-      // try whichever the running schema accepts.
       const flagVariants =
         params.unread === undefined
           ? [{}]
@@ -153,8 +129,6 @@ const ProxyCommands = {
       const id = messageKey(params.message_id);
       const header = await browser.messages.get(id);
       const full = await browser.messages.getFull(id, { decodeContent: true });
-      // The manifest is additive — a failing listAttachments (an uncached
-      // message, an odd folder) must not cost the caller the read they asked for.
       let attachments = [];
       try {
         attachments = await browser.messages.listAttachments(id);
@@ -173,9 +147,6 @@ const ProxyCommands = {
       const attachments = await browser.messages.listAttachments(id);
       const entry = attachments.find((a) => a.partName === params.part_name);
       if (!entry) throw new Error(`attachment not found: part ${params.part_name} of message ${id}`);
-      // The cap rides in the command params (the proxy owns the number); the
-      // manifest size is checked before fetching so oversized bytes never
-      // enter the queue and the failure needs no timeout to surface.
       const cap = Number(params.maxBytes);
       if (Number.isFinite(cap) && entry.size > cap) {
         throw new Error(`attachment '${entry.name}' is ${entry.size} bytes, over the ${cap}-byte ATTACHMENT_MAX_BYTES cap`);
@@ -189,9 +160,6 @@ const ProxyCommands = {
         const result = await browser.messages.sendMessage(buildOutgoing(params), { mode: "sendNow" });
         return { sent: true, message: slimMessage(firstMessage(result)) };
       }
-      // messages.sendMessage is silently stripped when its permission is
-      // missing — and on some builds even when declared — so a missing function
-      // is not an error: fall back to the always-allowed compose window.
       const tab = await browser.compose.beginNew(undefined, buildComposeDetails(params));
       await browser.compose.sendMessage(tab.id, { mode: "sendNow" });
       return { sent: true, message: {} };
@@ -213,9 +181,6 @@ const ProxyCommands = {
         if (params.moveTo) await browser.messages.move([id], params.moveTo);
         return { updated: true };
       }
-      // Junk marks and then files the message away: Thunderbird only sets the
-      // junk score, so the move is what trains folder-classifying providers.
-      // Mark-only when no junk folder resolves; the response says which happened.
       await browser.messages.update(id, { ...properties, junk: Boolean(params.junk) });
       let movedToJunk = false;
       if (params.junk) {
@@ -232,21 +197,16 @@ const ProxyCommands = {
     },
 
     async "messages.move"(params) {
-      // One Thunderbird call for the whole selection, not one round-trip per
-      // message (the per-message version is what hammers IMAP rate limits).
       const ids = params.ids.map(messageKey);
       await browser.messages.move(ids, params.to);
       return { moved: ids.length, folderId: params.to };
     },
 
     async "messages.mark"(params) {
-      // No set-level update for a selection upstream — hence mailBulk.
       const details = { messageIds: params.ids.map(messageKey) };
       if (params.read !== undefined) details.read = params.read;
       if (params.flagged !== undefined) details.flagged = params.flagged;
       const result = await browser.mailBulk.markMessages(details);
-      // The experiment never flags a partial batch; surface the stale ids as
-      // a real error (a throw from here reaches the agent verbatim).
       if (result.missing.length) {
         throw new Error(`messages not found (ids are per-session — re-list them): ${result.missing.join(", ")}`);
       }
@@ -254,9 +214,6 @@ const ProxyCommands = {
     },
 
     async "messages.trash"(params) {
-      // Same never-destroy rule as a single delete, checked for every id
-      // before anything is touched: one already-trashed message refuses the
-      // whole batch rather than purging it silently.
       const ids = params.ids.map(messageKey);
       const headers = await Promise.all(ids.map((id) => browser.messages.get(id)));
       for (const [i, header] of headers.entries()) {
@@ -272,7 +229,6 @@ const ProxyCommands = {
 
     async "message.delete"(params) {
       const id = messageKey(params.message_id);
-      // Deletion means "move to Trash", never purge.
       await assertTrashSafe(await browser.messages.get(id));
       await browser.messages.delete([id], { deletePermanently: false });
       return { deleted: true };
@@ -280,8 +236,6 @@ const ProxyCommands = {
   },
 
   run(name, params) {
-    // Own-property, not truthiness: `this.handlers[name]` also resolves
-    // inherited Object.prototype members (constructor, toString).
     if (!Object.hasOwn(this.handlers, name)) throw new Error(`unknown command: ${name}`);
     return this.handlers[name](params);
   },
@@ -313,14 +267,9 @@ function inTrash(folder) {
   return hasSpecialUse(folder, "trash");
 }
 
-// Refuses a delete that would purge mail: a message already in a trash folder
-// is deleted for good by another delete. Fails closed — when trash membership
-// cannot be established, even after resolving the folder, the delete is refused.
 async function assertTrashSafe(header) {
   let folder = header.folder || null;
   if (!trashDeterminable(folder) && header.folderId) {
-    // Unreached on the tested baseline, kept on purpose: a header without a
-    // folder record must still resolve trash membership or refuse.
     const resolved = await browser.folders.query({ folderId: header.folderId });
     if (resolved.length) folder = resolved[0];
   }
@@ -359,8 +308,6 @@ function slimMessage(message) {
   };
 }
 
-// MessageId is an integer in the WebExtension API, while the REST path
-// hands it over as a string — convert, and fail loudly on garbage.
 function messageKey(raw) {
   const id = Number(raw);
   if (!Number.isInteger(id)) throw new Error(`message id must be numeric, got: ${raw}`);
@@ -384,17 +331,12 @@ function buildOutgoing(params) {
 
 function buildComposeDetails(params) {
   const details = copyRecipients({ subject: params.subject, identityId: params.identityId }, params);
-  // The runtime schema takes a plain string here, not the documented object.
   details.body = String(params.plainTextBody ?? params.body ?? "");
   const attachments = buildAttachments(params);
   if (attachments.length) details.attachments = attachments;
   return details;
 }
 
-// Outgoing attachments ride the wire as {name, contentType?, data (base64)};
-// upstream takes DOM File objects (compose.FileAttachment = {file, name}) on
-// both the NewMessageDetails and the ComposeDetails path — the data-URL shape
-// is gone on current builds.
 function buildAttachments(params) {
   if (!params.attachments || !params.attachments.length) return [];
   return params.attachments.map((a) => ({ file: base64ToFile(a.data, a.name, a.contentType), name: a.name }));
@@ -407,7 +349,6 @@ function base64ToFile(b64, name, contentType) {
   return new File([bytes], name, { type: contentType || "application/octet-stream" });
 }
 
-// Chunked so String.fromCharCode never gets more than 32 KiB of arguments.
 async function fileToBase64(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = "";
@@ -417,13 +358,10 @@ async function fileToBase64(file) {
   return btoa(binary);
 }
 
-// sendMessage/saveMessage resolve to { messages: [...], ... }, not a bare header.
 function firstMessage(result) {
   return result && result.messages ? result.messages[0] : result;
 }
 
-// The proxy legalizes empty cc/bcc arrays (only `to` must be non-empty); how
-// Thunderbird treats details.cc = [] is unspecified, so empty stays absent.
 function copyRecipients(details, params) {
   for (const key of ["to", "cc", "bcc"]) {
     if (params[key] && params[key].length) details[key] = params[key];
@@ -443,10 +381,8 @@ async function resolveFolderId(params) {
     if (params.account) throw new Error("folder is required when account is given");
     throw new Error("folderId (or account + folder) is required");
   }
-  if (!params.account) return params.folder; // raw folder id in `folder`
+  if (!params.account) return params.folder;
   const folders = await browser.folders.query({ accountId: params.account });
-  // Exact name/path wins; otherwise the first case-insensitive hit — a provider
-  // may display "Inbox" while its folder path reads "/INBOX", and callers guess.
   const wanted = String(params.folder).toLowerCase();
   const match =
     folders.find((f) => f.name === params.folder || f.path === params.folder) ||

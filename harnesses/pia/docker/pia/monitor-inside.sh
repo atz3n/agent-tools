@@ -1,70 +1,20 @@
 #!/bin/bash
-# pia-monitor — one sampling cycle of 'pia monitor', run INSIDE the agent
-# container (the host-side 'pia monitor' command calls it through docker exec).
-#
-# 'pia monitor' answers two questions for one interval:
-#   1. Where did the traffic go?     TLS ServerNameIndication + cleartext HTTP
-#   2. What did the container cost?  CPU, memory, pids, net I/O
-#
-# The monitor modes write nothing to disk — every line goes to stdout, which
-# docker exec streams straight back to the terminal. Only 'log' writes, and
-# only to the destination log that backs 'pia urls'.
-#
-# Usage:
-#   pia-monitor cycle [SECONDS] [stats]
-#                                 capture for SECONDS, print flows + summary;
-#                                 with 'stats' also print one '#stats k=v ...'
-#                                 machine-readable line, which is what the
-#                                 host-side 'pia monitor' chart draws its
-#                                 sparklines from (the human summary stays,
-#                                 so a hand-run cycle is unchanged)
-#   pia-monitor raw [SECONDS]     stream flows as they happen (no summary);
-#                                 without SECONDS it runs until interrupted,
-#                                 which is how it is started by hand — stop it
-#                                 with Ctrl-C, or from another shell with
-#                                 'pkill -f pia-monitor' (the handler below then
-#                                 stops the tshark it owns)
-#   pia-monitor log               append every request destination to $URL_LOG
-#                                 until interrupted — started by the image's
-#                                 entrypoint on every container start
-#   pia-monitor urls [all]        print the destination log: aggregated by
-#                                 destination, or every line with 'all'
-#
-# 'pia monitor' always passes a duration: it calls this helper once per chunk
-# so it can notice a container that disappeared and can stop the capture when
-# you press Ctrl-C ('docker exec' without a TTY only signals this shell, never
-# the capture it started — see capture()).
 
-# Notes:
-#   * HTTPS hides the path: only the hostname (SNI) is visible in the clear.
-#     Full URLs are shown for cleartext HTTP (e.g. the local proxy servers).
 
 set -uo pipefail
 
 MODE="${1:-cycle}"
 DURATION="${2:-}"
-# Third argument of 'cycle': 'stats' asks for the machine-readable sample line
-# that backs 'pia monitor' charts. Anything else is a typo, caught below.
 STATS="${3:-}"
 IFACE="${PIA_MONITOR_IFACE:-any}"
 CG="${PIA_MONITOR_CGROUP:-/sys/fs/cgroup}"
-# Destination log backing 'pia urls' — written only by the 'log' mode.
 URL_LOG="${PIA_URL_LOG:-/var/log/pia-urls.log}"
 
-# tshark fields, pipe separated: time|ip.dst|ipv6.dst|sni|method|host|uri
-# Both address families are read because 'ip.dst' is simply empty for v6-only
-# peers, which would otherwise print a destination without a peer address.
 FILTER='tls.handshake.type == 1 or http.request'
 FIELDS='-e frame.time -e ip.dst -e ipv6.dst -e tls.handshake.extensions_server_name -e http.request.method -e http.host -e http.request.uri'
 
-# Set while a capture is running so the signal handler below can stop it.
 CAPTURE_PID=""
 
-# Interrupted while reading the capture: kill the capture with us. The 'wait' is
-# not decoration — PID 1 of this image is 'sleep infinity', which never reaps,
-# so an unwaited tshark stays <defunct> for the container's whole life and
-# inflates the 'pids' column of every later monitor. Callers therefore never
-# start this with an unbounded duration: a SIGKILLed helper cannot reap.
 stop_capture() {
     if [ -n "$CAPTURE_PID" ]; then
         kill "$CAPTURE_PID" 2>/dev/null || true
@@ -94,14 +44,6 @@ cpu_usec() {
     fi
 }
 
-# '<used> <limit>', limit may be 'max'.
-#
-# 'used' is NOT the raw counter: memory.current also carries the page cache
-# charged to this cgroup, which the kernel hands back the moment anything needs
-# it. The reclaimable part is subtracted, as 'docker stats' does: usage minus
-# inactive_file (v2) / total_inactive_file (v1). What the agent sees via
-# /proc/meminfo is a third basis — host-wide, there is no lxcfs — so its numbers
-# never match the monitor either way.
 mem_bytes() {
     local used limit stat="" key="" cache
     if [ -r "$CG/memory.current" ]; then
@@ -124,9 +66,7 @@ mem_bytes() {
         used=$(( used - cache ))
         [ "$used" -lt 0 ] && used=0
     fi
-    # v1 reports 'unlimited' where v2 reports 'max'
     [ "$limit" = "unlimited" ] && limit=max
-    # absurd v1 limits (no cap) read as ~2^63 — show them as 'max'
     case "$limit" in (*[0-9]*) [ "$limit" -gt 10995116277760 ] && limit=max ;; esac
     echo "$used $limit"
 }
@@ -141,8 +81,6 @@ pids_count() {
     fi
 }
 
-# '<rx> <tx>' bytes across every interface but the loopback (/proc/net/dev is
-# namespaced, so this is the container's own traffic)
 net_bytes() {
     awk 'NR > 2 {
         split($1, n, ":"); if (n[1] == "lo") next
@@ -150,9 +88,6 @@ net_bytes() {
     } END { printf "%d %d", rx + 0, tx + 0 }' /proc/net/dev
 }
 
-# Byte counts with a binary suffix. Negative values happen (a net counter that
-# went backwards after an interface reset) and keep their sign, so a summary
-# never reads '--12.0KiB'.
 human() {
     awk -v b="$1" 'BEGIN {
         if (b < 0) { printf "-"; b = -b }
@@ -163,7 +98,6 @@ human() {
     }'
 }
 
-# Token counts with a decimal k/M suffix — tokens are never binary-sized.
 human_tok() {
     awk -v n="$1" 'BEGIN {
         if (n >= 1000000) printf "%.1fM", n / 1000000
@@ -172,17 +106,6 @@ human_tok() {
     }'
 }
 
-# ---------------------------------------------------------------------------
-# token usage — the other half of 'what is this agent costing'
-#
-# tok_usage prints '<in> <cache> <out> <cost>' CUMULATED over every session
-# JSONL the container stores, so it survives stop/start and 'pia resume' and
-# ends with 'pia remove'. 'in' and 'cache' are separate because they are
-# separate money. Cost is whatever the providers reported (0 for local models).
-# One jq call per file: the newest line of a LIVE session can be half-written,
-# and a parse error must cost that file's tail, never the whole ledger. Without
-# jq (a stripped image) the fields report -1 and the host shows 'tok ?'.
-# ---------------------------------------------------------------------------
 
 tok_usage() {
     local dir="${PIA_PI_SESSIONS:-$HOME/.pi/agent/sessions}" f
@@ -197,22 +120,7 @@ tok_usage() {
     awk '{ i += $1; ca += $2; o += $3; c += $4 } END { printf "%d %d %d %.6g\n", i, ca, o, c }'
 }
 
-# ---------------------------------------------------------------------------
-# flow formatting: turn tshark's 'time|ip|ip6|sni|method|host|uri' records into one
-# readable line per destination.
-#
-# Deliberately plain bash instead of awk: mawk fills its input buffer from a pipe
-# and only hands lines over when the buffer is full (or at EOF), which would keep
-# a streaming 'pia monitor --raw' silent for minutes. 'read' returns per line.
-#
-#   flows 0  cycle mode — collapse runs of the same destination into one line
-#                        with an xN count (a chatty API polls; 200 identical
-#                        lines read worse than one)
-#   flows 1  raw mode    — print every hit immediately, nothing held back
-# ---------------------------------------------------------------------------
 
-# Prints the accumulated run of identical destinations held in the globals set by
-# flows() (bash's dynamic scoping lets this helper see its caller's locals).
 _flush_run() {
     [ -n "$prev" ] || return 0
     if [ "$count" -gt 1 ]; then
@@ -223,9 +131,6 @@ _flush_run() {
     prev=""; count=0
 }
 
-# Matched as a variable operand, not inline: bash 3.2 (macOS' /bin/bash,
-# should this helper ever be run on a host) aborts on unquoted parentheses
-# inside '[[ =~ ]]'.
 RE_HMS='([0-9][0-9]:[0-9][0-9]:[0-9][0-9])'
 
 flows() {
@@ -233,14 +138,12 @@ flows() {
 
     while IFS='|' read -r t ip ip6 sni method host uri; do
         peer="$ip"; [ -n "$peer" ] || peer="$ip6"
-        # the time field looks like: Nov  3, 2026 17:21:32.415311341 UTC
         if [[ "$t" =~ $RE_HMS ]]; then
             t="${BASH_REMATCH[1]}"
         else
             t="--:--:--"
         fi
 
-        # a TLS handshake without SNI (IP literal, or TLS 1.3 ECH) — show the peer
         if [ -n "$sni" ]; then
             target="$sni ($peer)"
         else
@@ -270,24 +173,10 @@ flows() {
     [ "$stream" = "1" ] || _flush_run
 }
 
-# capture SECONDS STREAM — capture for SECONDS (empty: until interrupted) and
-# hand the records to flows(). STREAM: 0 = collapse repeats, 1 = print as they
-# come. Returns the capture's exit status, so a broken capture is reportable.
-#
-# The capture runs as a process substitution on fd 3 rather than as the left
-# side of a pipeline on purpose:
-#   * in a pipeline bash waits for its children and defers traps until they
-#     are gone, so Ctrl-C could never stop a running capture; reading the fd
-#     instead blocks inside 'read', where bash does run the trap at once;
-#   * '$!' is then the capture's own pid, which is what the trap kills;
-#   * and 'wait' still hands back the capture's exit status, which a pipeline
-#     would only reveal through pipefail.
 capture() {
     local duration="${1:-}" stream="${2:-0}"
     local rc=0
 
-    # tshark's own warnings go to /dev/null so a cycle stays readable; a real
-    # failure is reported by report_capture_failure() with the original message.
     local args=(-Q -i "$IFACE" -n -l -t a -Y "$FILTER" -T fields -E separator='|' $FIELDS)
     [ -n "$duration" ] && args+=(-a "duration:$duration")
 
@@ -302,15 +191,10 @@ capture() {
     return "$rc"
 }
 
-# Exit codes that mean "the capture was stopped", not "the capture is broken":
-# 130 SIGINT (Ctrl-C), 141 SIGPIPE (reader went away), 143 SIGTERM.
 is_normal_stop() {
     case "$1" in (0 | 130 | 141 | 143) return 0 ;; *) return 1 ;; esac
 }
 
-# Re-run the failing capture for one second with stderr kept, so the user sees
-# tshark's actual complaint ("Can't open device ...") instead of a bare exit code.
-# The two warnings dumpcap always prints are filtered out.
 report_capture_failure() {
     local rc="$1" diag
     diag="$(tshark -Q -i "$IFACE" -n -a duration:1 -Y "$FILTER" -T fields -e frame.number 2>&1 >/dev/null |\
@@ -326,8 +210,6 @@ report_capture_failure() {
 # ---------------------------------------------------------------------------
 
 run_raw() {
-    # Without a duration this is a hand-started capture, so say what is
-    # happening. 'pia monitor' passes chunk lengths and prints its own banner.
     if [ -z "$DURATION" ]; then
         echo "[INFO] Streaming destinations on '${IFACE}' — Ctrl-C to stop."
     fi
@@ -339,9 +221,6 @@ run_raw() {
     exit 2
 }
 
-# One interval: sample the counters, capture for DURATION, sample again, then
-# print the flows and the resource line. Reading the counters around the capture
-# is what turns cumulative cgroup counters into a per-interval CPU/net figure.
 run_cycle() {
     [ -n "$DURATION" ] || DURATION=3
 
@@ -364,8 +243,6 @@ run_cycle() {
     cpu_pct="$(awk -v a="$cpu1" -v b="$cpu2" -v d="$DURATION" -v n="$cores" \
         'BEGIN { t = d * n * 1000000; printf "%.1f", (t > 0) ? (b - a) * 100 / t : 0 }')"
 
-    # With no limit set there is no percentage to show, so the field stays
-    # 'used/unlimited' rather than trailing a meaningless '(?%)'.
     used="${mem%% *}"
     limit="${mem##* }"
     if [ "$limit" = "max" ]; then
@@ -375,9 +252,6 @@ run_cycle() {
         mem_field="$(human "$used")/$(human "$limit") (${mem_pct}%)"
     fi
 
-    # A broken capture must not masquerade as an idle container: say so before
-    # anything else, and tell the host loop (which stops on a non-zero exit)
-    # instead of printing empty cycles.
     if ! is_normal_stop "$cap_rc"; then
         report_capture_failure "$cap_rc"
         exit 2
@@ -387,7 +261,6 @@ run_cycle() {
         tok_field="tok ?"
     else
         tok_field="tok in $(human_tok "$(awk -v i="$tok_in" -v c="$tok_cache" 'BEGIN { printf "%d", i + c }')") (in $(human_tok "$tok_in") + cached $(human_tok "$tok_cache")) out $(human_tok "$tok_out")"
-        # the price only when a provider actually reported one
         tok_field="$tok_field$(awk -v c="$tok_cost" 'BEGIN { if (c + 0 > 0) printf " $%.2f", c + 0 }')"
     fi
 
@@ -397,12 +270,6 @@ run_cycle() {
         "$(human "$(( net2[1] - net1[1] ))")" \
         "$tok_field" "$DURATION"
 
-    # The same sample in machine-readable form, for 'pia monitor' charts. Raw
-    # byte counts and plain numbers on purpose: the host does its own scaling,
-    # so nothing here has to be parsed back out of a human string. 'pids' may
-    # be '?' (no pids cgroup), 'mem_max' may be 'max', and the tok_* fields are
-    # cumulative across ALL sessions the container stores; the host handles
-    # all of them.
     if [ "$STATS" = "stats" ]; then
         printf '#stats cpu=%s cores=%s mem=%s mem_max=%s pids=%s rx=%s tx=%s secs=%s tok_in=%s tok_cache=%s tok_out=%s tok_cost=%s\n' \
             "$cpu_pct" "$cores" "$used" "$limit" "$pids" \
@@ -411,48 +278,16 @@ run_cycle() {
     fi
 }
 
-# ---------------------------------------------------------------------------
-# destination log — the persistent history behind 'pia urls'
-#
-# The image's entrypoint starts 'pia-monitor log' on every container start,
-# so the log covers the whole life of the container and survives stop/start
-# cycles (it is on the container's filesystem); only 'pia remove' loses it.
-#
-# Unlike the monitor captures this one is deliberately unbounded: there is no
-# host-side reader that could notice a vanished container, because the
-# container itself runs us. If it is ever SIGKILLed its tshark lingers until
-# the container stops — and the next container start brings the logger back.
-# ---------------------------------------------------------------------------
 
-# Clearing threshold for the log, checked at startup: roughly 80k request
-# lines. Rotating mid-run would race the appending tshark for no real gain.
 URL_LOG_MAX_BYTES=8388608
 
-# Same fields as the monitor capture, but with 'frame.time_epoch': in tshark
-# 4.0 (this image) '-T fields -e frame.time' ignores '-t' entirely and always
-# prints wall-clock text, while frame.time_epoch is always epoch seconds —
-# what run_urls() feeds to 'date -d @...'.
 URL_FIELDS='-e frame.time_epoch -e ip.dst -e ipv6.dst -e tls.handshake.extensions_server_name -e http.request.method -e http.host -e http.request.uri'
 
 run_log() {
     local other size
 
-    # One logger per container: the entrypoint runs on every start, and a
-    # hand-started 'pia-monitor log' must not double-log with it.
-    #
-    # Match by process name (pgrep -x), not with 'pgrep -f "pia-monitor log"':
-    # a -f pattern also matches the forked subshell that runs pgrep itself
-    # (its inherited cmdline is '.../pia-monitor log'), so the guard would
-    # always see a phantom second logger and never start one. The kernel sets
-    # comm to the script name on a shebang exec, so -x pia-monitor finds every
-    # live monitor instance; our own pid is skipped, and the last cmdline
-    # argument tells log mode from cycle/raw/urls. A zombie (empty cmdline,
-    # never reaped because PID 1 is 'sleep infinity') is dead, not live, and
-    # does not block a new logger.
     for other in $(pgrep -x pia-monitor 2>/dev/null); do
         [ "$other" = "$$" ] && continue
-        # 'cat' (not a shell redirect) so a pid that vanishes right after
-        # pgrep ran — a monitor that just exited — fails silently.
         [ "$(cat "/proc/$other/cmdline" 2>/dev/null | tr '\0' '\n' | tail -n1)" = "log" ] || continue
         echo "[INFO] Another 'pia-monitor log' is already running — nothing to do." >&2
         return 0
@@ -464,22 +299,12 @@ run_log() {
     fi
     printf '# logger started %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$URL_LOG"
 
-    # Restart loop: an interface flap or a tshark that dies must not end the
-    # history early. bash stays as tshark's parent and reaps it, so no
-    # <defunct> entries pile up (PID 1 of this image never reaps).
-    # '-l' flushes per packet, so 'pia urls' sees fresh entries immediately
-    # instead of whenever tshark's output buffer happens to fill.
     while :; do
         tshark -Q -i "$IFACE" -n -l -Y "$FILTER" -T fields -E separator='|' $URL_FIELDS >> "$URL_LOG" 2>/dev/null
         sleep 1
     done
 }
 
-# Print the destination log for 'pia urls'. Default: one line per destination
-# with first-seen time and hit count, in order of first appearance. 'all':
-# every logged request line, raw, in order. Comment lines ('# logger started
-# ...') are skipped. The record format is the tshark field list above with
-# '|' separators and an epoch-seconds timestamp.
 run_urls() {
     local mode="${1:-summary}"
 
@@ -535,16 +360,34 @@ run_urls() {
         "$total" "${#order[@]}" "$URL_LOG"
     local dest shown
     for dest in "${order[@]}"; do
-        # epoch (maybe with fractional seconds) -> 'YYYY-MM-DD HH:MM:SS UTC'
         shown="$(date -u -d "@${first[$dest]%%.*}" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || echo "${first[$dest]}")"
         printf '%s  x%-4d %s\n' "$shown" "${count[$dest]}" "$dest"
     done
 }
 
-# A duration is always a whole number of seconds; 'pia monitor' validates its
-# own arguments, so anything else here means a hand-typed call. Only the
-# monitor modes take one. The only accepted third argument is 'stats', and only
-# for 'cycle' — 'raw' streams flows and has no sample to describe.
+usage() {
+    cat <<'EOF'
+Usage: pia-monitor <MODE> [ARGS]   (one sampling cycle of 'pia monitor', run inside the agent container)
+
+  pia-monitor cycle [SECONDS] [stats]
+                                capture for SECONDS, print flows + summary;
+                                with 'stats' also print one '#stats k=v ...'
+                                machine-readable line, which is what the
+                                host-side 'pia monitor' chart draws its
+                                sparklines from (the human summary stays,
+                                so a hand-run cycle is unchanged)
+  pia-monitor raw [SECONDS]     stream flows as they happen (no summary);
+                                without SECONDS it runs until interrupted —
+                                stop it with Ctrl-C, or from another shell
+                                with 'pkill -f pia-monitor'
+  pia-monitor log               append every request destination to $URL_LOG
+                                until interrupted — started by the image's
+                                entrypoint on every container start
+  pia-monitor urls [all]        print the destination log: aggregated by
+                                destination, or every line with 'all'
+EOF
+}
+
 case "$MODE" in
     (cycle | raw)
         case "$DURATION" in
@@ -568,6 +411,7 @@ case "$MODE" in
     urls)  run_urls "${2:-}" ;;
     *)
         echo "[ERROR] Unknown mode: $MODE (expected 'cycle', 'raw', 'log' or 'urls')" >&2
+        usage >&2
         exit 2
         ;;
 esac

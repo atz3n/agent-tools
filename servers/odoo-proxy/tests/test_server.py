@@ -15,12 +15,12 @@ from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs
 
 from odoo_proxy import (
-    config,  # noqa: E402
-    session,  # noqa: E402
-    whitelist,  # noqa: E402
+    config,
+    session,
+    whitelist,
 )
-from odoo_proxy import server as _server  # noqa: E402
-from odoo_proxy.server import ProxyHandler, _log, _shutdown  # noqa: E402
+from odoo_proxy import server as _server
+from odoo_proxy.server import ProxyHandler, _log, _shutdown
 
 
 class _LogCapture(logging.Handler):
@@ -120,11 +120,9 @@ class TestConfiguration(unittest.TestCase):
     def test_custom_port_from_env(self) -> None:
         """PORT should be configurable via PORT env var."""
         with patch.dict(os.environ, {'PORT': '9999'}):
-            # PORT is evaluated at module import time, so we need to reload
             import importlib
             importlib.reload(config)
             self.assertEqual(config.PORT, 9999)
-            # Restore original
             patch.dict(os.environ, {'PORT': '8087'}).start()
             self.addCleanup(lambda: importlib.reload(config))
 
@@ -564,7 +562,6 @@ class TestSessionLogin(unittest.TestCase):
         _, c2 = self._two_step(step1, step2)
         self.sess._login()
         body = c2.request.call_args[1]['body']
-        # Exactly three form fields — the encoded password stays one field.
         self.assertEqual(body.count('&'), 2)
         self.assertIn('password=p%26ss%3Dw%2Bx%3D1', body)
 
@@ -1069,9 +1066,9 @@ class TestProxyRouting(unittest.TestCase):
         """Run _proxy with all sub-handlers stubbed; return handler and call log."""
         handler = self._make_handler(method, path)
         calls: list[str] = []
-        handler._handle_task_data = lambda p: calls.append('data')  # type: ignore[method-assign]
-        handler._handle_task_messages = lambda p: calls.append('messages')  # type: ignore[method-assign]
-        handler._handle_task_message_post = lambda p: calls.append('message_post')  # type: ignore[method-assign]
+        handler._handle_task_data = lambda params: calls.append('data')
+        handler._handle_task_messages = lambda params: calls.append('messages')
+        handler._handle_task_message_post = lambda params: calls.append('message_post')
         handler._proxy(method)
         return handler, calls
 
@@ -1126,7 +1123,7 @@ class TestProxyRouting(unittest.TestCase):
         """The query string should be parsed and passed to the sub-handler."""
         handler = self._make_handler('GET', '/task/data?id=42&x=1')
         seen: dict = {}
-        handler._handle_task_data = lambda p: seen.update(p)  # type: ignore[method-assign]
+        handler._handle_task_data = lambda params: seen.update(params)
         handler._proxy('GET')
         self.assertEqual(seen.get('id'), ['42'])
 
@@ -1134,7 +1131,7 @@ class TestProxyRouting(unittest.TestCase):
         """do_GET/HEAD/POST/PATCH/PUT/DELETE should each call _proxy with their method."""
         handler = self._make_handler('GET', '/task/data')
         calls: list[str] = []
-        handler._proxy = calls.append  # type: ignore[method-assign]
+        handler._proxy = lambda method: calls.append(method)
         handler.do_GET()
         handler.do_HEAD()
         handler.do_POST()
@@ -1156,7 +1153,7 @@ class TestUpstreamDecodeRobustness(unittest.TestCase):
         }
         self.sess = session.OdooSession(self.config)
         self.sess._cookie = 'session_id=abc'
-        self.sess._last_login = time.monotonic()  # keep _ensure_session a no-op
+        self.sess._last_login = time.monotonic()
         self._patcher = patch('odoo_proxy.session.http.client.HTTPSConnection')
         self.mock_conn_cls = self._patcher.start()
 
@@ -1219,12 +1216,12 @@ class TestUpstreamDecodeRobustness(unittest.TestCase):
 
     def _get_status_error_and_logs(self, handler: ProxyHandler, invoke: object) -> tuple[int, dict, list[str]]:
         status: dict = {}
-        handler.send_response = lambda s: status.update(s=s)  # type: ignore[method-assign]
+        handler.send_response = lambda code, message=None: status.update(s=code)
         capture = _LogCapture()
         _server.logger.addHandler(capture)
         try:
             assert callable(invoke)
-            invoke(handler)  # type: ignore[operator]
+            invoke(handler)
         finally:
             _server.logger.removeHandler(capture)
         response = cast(dict, json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0]))

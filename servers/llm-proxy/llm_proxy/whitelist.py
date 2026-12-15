@@ -27,11 +27,9 @@ class Route:
     """One upstream provider behind the proxy."""
 
     name: str
-    prefix: str  # URL prefix that selects this route, e.g. '/openrouter'
-    target: str  # scheme://host[:port] requests are forwarded to
-    allowed: list[tuple[str, re.Pattern[str]]]  # (method, compiled path pattern)
-    # Optional (pattern, replacement) pairs applied to the stripped path
-    # before whitelist matching and forwarding (e.g. '/v1' -> '/api/v1').
+    prefix: str
+    target: str
+    allowed: list[tuple[str, re.Pattern[str]]]
     aliases: tuple[tuple[re.Pattern[str], str], ...] = ()
 
 
@@ -56,36 +54,18 @@ def _route(
 # ---------------------------------------------------------------------------
 
 OPENROUTER = _route("openrouter", "/openrouter", "https://openrouter.ai", [
-    # Chat completions (streaming and non-streaming) — the inference endpoint.
     ("POST", r"^/api/v1/chat/completions$"),
-    # Anthropic-Messages dialect (what pi's built-in openrouter provider uses;
-    # openrouter.ai serves it at /api/v1/messages?beta=true).
     ("POST", r"^/api/v1/messages$"),
-    # Model catalog (pi's /model list, cost metadata). Per specs/openrouter:
-    # the catalog is flat; model details are GET /model/{author}/{slug} (singular),
-    # endpoint metadata is GET /models/{author}/{slug}/endpoints. The single-
-    # segment pattern additionally covers the real /models/count and /models/user.
     ("GET", r"^/api/v1/models$"),
     ("GET", r"^/api/v1/models/[^/]+$"),
     ("GET", r"^/api/v1/models/[^/]+/[^/]+/endpoints$"),
     ("GET", r"^/api/v1/model/[^/]+/[^/]+$"),
-    # Provider metadata (routing/cost display).
     ("GET", r"^/api/v1/providers$"),
-    # NOTE: /key and /generation are deliberately NOT whitelisted — readable
-    # through the proxy's injected credential, they expose key identity, limits
-    # and spend history to any caller. pi never calls them; operators can query
-    # openrouter.ai/api/v1/key directly with the real key.
-], aliases=[(r"^/v1(/v1)?(?=/|$)", "/api/v1")])  # public '/openrouter/v1' == upstream '/api/v1';
-# the optional second '/v1' absorbs pi's built-in anthropic-messages dialect,
-# whose SDK appends '/v1/messages' to a base that already ends in '/v1'.
+], aliases=[(r"^/v1(/v1)?(?=/|$)", "/api/v1")])
 
 MLX_SERVE = _route("mlx-serve", "/mlx-serve", config.MLX_SERVE_URL, [
-    # OpenAI-compatible server (specs/mlx-serve/api.md). Inference surface only:
-    # the two chat dialects, the model catalog, and the health check. Admin
-    # routes (/v1/load-model, /v1/unload-model, /v1/models/rescan) stay out —
-    # an agent must not be able to unload the model pi is running on.
     ("POST", r"^/v1/chat/completions$"),
-    ("POST", r"^/v1/messages$"),  # Anthropic dialect — streaming, tools, thinking
+    ("POST", r"^/v1/messages$"),
     ("GET", r"^/v1/models$"),
     ("GET", r"^/health$"),
 ])

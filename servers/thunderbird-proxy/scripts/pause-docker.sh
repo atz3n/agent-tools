@@ -1,6 +1,5 @@
 #!/bin/bash
 
-# Pauses the thunderbird-proxy container (stops without removing)
 
 ###################################################################################################
 # CONFIGURATION

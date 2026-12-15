@@ -153,8 +153,6 @@ function syncSidebarFromDropdown() {
   const viewItems = document.querySelectorAll('.sidebar-item[data-view]');
   const projectItems = document.querySelectorAll('.sidebar-item[data-project]');
 
-  // The dropdown and the sidebar are two views of one filter: picking one
-  // clears the other.
   if (projectFilter) {
     currentView = 'all';
     currentProject = projectFilter;
@@ -211,7 +209,6 @@ function getFilteredTasks() {
     tasks = tasks.filter(t => dueCategory(t.due_date) === dueFilter);
   }
 
-  // Sort: in-progress first, then open, done, closed, then by id
   const statusOrder = { 'in-progress': 0, open: 1, 'on-hold': 2, done: 3, closed: 4 };
   tasks.sort((a, b) => (statusOrder[a.status] ?? 3) - (statusOrder[b.status] ?? 3) || a.id - b.id);
 
@@ -267,14 +264,10 @@ function escapeHtml(s) {
   return div.innerHTML;
 }
 
-// Text-node serialization leaves " and ' untouched, so it is NOT safe inside
-// HTML attributes or inline JS — every attribute context uses this instead.
 function escapeAttr(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-// Link targets are only emitted as href for these schemes; anything else
-// (javascript:, data:, …) stays rendered as plain text.
 function isSafeHref(url) {
   const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(url);
   return !scheme || ['http:', 'https:', 'mailto:'].includes(scheme[1].toLowerCase());
@@ -400,7 +393,6 @@ function renderMarkdown(text) {
 
   let html = escapeHtml(text);
 
-  // Code blocks (```) — must come before inline code
   html = html.replace(/```([^\n]*)\n([\s\S]*?)```/g, (_, lang, code) => {
     return `<pre><code>${code.trim()}</code></pre>`;
   });
@@ -417,9 +409,6 @@ function renderMarkdown(text) {
   html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
   html = html.replace(/\*(.+?)\*/g, '<em>$1</em>');
 
-  // Links — decode the already-escaped target, allowlist the scheme, then
-  // re-escape with the attribute escaper (escapeHtml alone cannot stop an
-  // quote breakout out of href="…").
   html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, text, href) => {
     const url = href.replace(/&(amp|lt|gt);/g, (m, e) => ({ amp: '&', lt: '<', gt: '>' }[e]));
     if (!isSafeHref(url)) return `[${text}](${escapeAttr(url)})`;
@@ -431,7 +420,6 @@ function renderMarkdown(text) {
   html = html.replace(/^- (.+)$/gm, '<li>$1</li>');
   html = html.replace(/((?:<li>.*<\/li>\n?)+)/g, '<ul>$1</ul>');
 
-  // Paragraphs — wrap remaining lines that aren't already wrapped
   html = html.replace(/^(?!<[huplbho]|<\/)(.+)$/gm, '<p>$1</p>');
 
   html = html.replace(/\n{2,}/g, '');
@@ -564,8 +552,6 @@ async function updateField(field, value) {
     if (status !== 200) {
       toast(data.error || `Failed to update ${field}`, true);
     }
-    // Reload either way: on failure it restores the true state, and the
-    // re-rendered detail panel drops the rejected edit.
     await loadData();
     openDetail(currentTaskId);
   } catch (e) {

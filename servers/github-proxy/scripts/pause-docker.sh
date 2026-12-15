@@ -1,6 +1,5 @@
 #!/bin/bash
 
-# Pauses the gh-proxy container (stops without removing)
 
 ###################################################################################################
 # CONFIGURATION

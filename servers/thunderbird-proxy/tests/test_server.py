@@ -28,9 +28,6 @@ TEST_TOKEN = "test-token"
 TEST_ADDON_TOKEN = "test-addon-token"
 TEST_ADDON_SECRET = "test-addon-secret"
 
-# The closed command set, shared with the add-on's node suite (see
-# addon/__test__/commands.test.mjs): the proxy table and the dispatcher are
-# only equal as long as both are pinned against this list.
 COMMAND_SET_PATH = os.path.join(os.path.dirname(__file__), "command-set.json")
 
 
@@ -106,30 +103,26 @@ class TestWhitelist(unittest.TestCase):
 
     def test_unknown_paths_never_match(self) -> None:
         paths = ("/", "/mail", "/mail/forward/xyz", "/admin", "/addon/poll", "/mail/list/extra")
-        paths += ("/folders/acc1/News",)  # raw '/' in a folder id is not routable
+        paths += ("/folders/acc1/News",)
         paths += (
             "/mail/123/attachments",
-            "/mail/123/attachments/abc",  # part names are dotted digits
+            "/mail/123/attachments/abc",
             "/mail/123/attachments/1.",
             "/mail/123/attachments/.1",
             "/mail/123/attachments/1/extra",
-            "/mail/abc/attachments/1",  # message ids stay numeric
+            "/mail/abc/attachments/1",
         )
         for path in paths:
             self.assertIsNone(whitelist.match_endpoint("GET", path), path)
-        # mark-read is a literal POST route, not a folder id
         self.assertIsNone(whitelist.match_endpoint("POST", "/folders/mark-read/extra"))
 
     def test_wrong_method_is_known_path(self) -> None:
         self.assertIsNone(whitelist.match_endpoint("POST", "/accounts"))
         self.assertTrue(whitelist.path_known_any_method("/accounts"))
         self.assertFalse(whitelist.path_known_any_method("/nope"))
-        # /folders/{id} exists (PATCH/DELETE) — a GET there is a 405, not a 404.
         self.assertIsNone(whitelist.match_endpoint("GET", "/folders/f1"))
         self.assertTrue(whitelist.path_known_any_method("/folders/f1"))
-        # A raw '/' in a folder id is not routable — it must be percent-encoded.
         self.assertFalse(whitelist.path_known_any_method("/folders/acc1/News"))
-        # The attachment download route exists (GET) — other methods there are 405.
         self.assertIsNone(whitelist.match_endpoint("POST", "/mail/123/attachments/1"))
         self.assertTrue(whitelist.path_known_any_method("/mail/123/attachments/1"))
 
@@ -149,10 +142,10 @@ class TestWhitelist(unittest.TestCase):
 
     def test_static_mail_routes_are_not_shadowed_by_message_id(self) -> None:
         matched = whitelist.match_endpoint("GET", "/mail/send")
-        self.assertIsNone(matched)  # send is POST-only...
-        self.assertTrue(whitelist.path_known_any_method("/mail/send"))  # ...so: 405, not a message.get
-        self.assertIsNone(whitelist.match_endpoint("GET", "/mail/abc"))  # ids are numeric
-        self.assertFalse(whitelist.path_known_any_method("/mail/abc"))  # so: 404
+        self.assertIsNone(matched)
+        self.assertTrue(whitelist.path_known_any_method("/mail/send"))
+        self.assertIsNone(whitelist.match_endpoint("GET", "/mail/abc"))
+        self.assertFalse(whitelist.path_known_any_method("/mail/abc"))
 
     def test_folder_id_path_param_unquoted(self) -> None:
         matched = whitelist.match_endpoint("PATCH", "/folders/acc1%2FNews%5Bx%5D")
@@ -249,7 +242,6 @@ class TestBodyValidation(unittest.TestCase):
         self.assertEqual(params["attachments"], [{"name": "n", "data": "YQ=="}])
 
     def test_send_attachments_line_wrapped_base64_is_stripped_before_dispatch(self) -> None:
-        # `base64 <file` wraps at 76 columns; the add-on's atob must not see newlines.
         params, error = whitelist.validate_mail_body(
             self.SEND + b', "attachments": [{"name": "n", "data": "YQ==\\n"}]}'
         )
@@ -276,8 +268,6 @@ class TestBodyValidation(unittest.TestCase):
             (b'[{"name": "n", "data": "not base64!"}]', "attachments[0] ('n') data is not valid base64"),
             (b'[{"name": "n", "data": "YQ==", "contentType": ""}]', "contentType must be a non-empty string"),
             (b'[{"name": "a", "data": "YQ=="}, {"name": "b", "data": "!!!"}]', "attachments[1] ('b')"),
-            # name/contentType reach the MIME headers of mail sent as the user —
-            # control characters there are header injection
             (b'[{"name": "a\\r\\nX-Injected: y.bin", "data": "YQ=="}]', "attachments[0] name must be at most"),
             (b'[{"name": "nul\\u0000name.bin", "data": "YQ=="}]', "attachments[0] name must be at most"),
             (b'[{"name": "' + b"x" * 300 + b'", "data": "YQ=="}]', "attachments[0] name must be at most"),
@@ -297,11 +287,11 @@ class TestBodyValidation(unittest.TestCase):
         two = b"[" + att + b", " + att.replace(b"a.bin", b"b.bin") + b"]"
         with patch.object(config, "ATTACHMENT_MAX_BYTES", 100):
             params, error = whitelist.validate_mail_body(self.SEND + b', "attachments": ' + one + b"}")
-            self.assertEqual(error, "")  # one below the cap alone still passes
+            self.assertEqual(error, "")
             assert params is not None
             params, error = whitelist.validate_mail_body(self.SEND + b', "attachments": ' + two + b"}")
             self.assertIsNone(params)
-            self.assertIn("attachments[1] ('b.bin')", error)  # names the culprit, not just the total
+            self.assertIn("attachments[1] ('b.bin')", error)
             self.assertIn("ATTACHMENT_MAX_BYTES", error)
 
     def test_update_keys(self) -> None:
@@ -501,7 +491,7 @@ class TestConfig(unittest.TestCase):
             patch.object(config, "THUNDERBIRD_ADDON_TOKEN", "addon"),
             patch.object(config, "THUNDERBIRD_ADDON_SECRET", "secret"),
         ):
-            config.validate_config()  # must not raise
+            config.validate_config()
 
     def tearDown(self) -> None:
         importlib.reload(config)
@@ -598,8 +588,6 @@ class _FakeAddon(threading.Thread):
                 if res.status == 204:
                     continue
                 if res.status != 200:
-                    # A poll racing teardown sees the reverted token/bridge
-                    # reject or return nothing — retire the thread quietly.
                     return
                 command = json.loads(payload)
             except (OSError, ValueError):
@@ -626,8 +614,6 @@ class TestHTTPServer(unittest.TestCase):
         cls.server.server_close()
 
     def setUp(self) -> None:
-        # Retire the previous test's fake add-on before starting a new one:
-        # its long-poll would otherwise race to steal this test's commands.
         if TestHTTPServer.last_addon is not None:
             TestHTTPServer.last_addon.stop.set()
             TestHTTPServer.last_addon.join(2)
@@ -677,7 +663,6 @@ class TestHTTPServer(unittest.TestCase):
         TestHTTPServer.last_addon = self.addon
         self.addon.start()
         self.addCleanup(self.addon.stop.set)
-        # Wait until the hello lands so commands are never refused as offline.
         for _ in range(100):
             _, body = self._request("GET", "/status")
             if body and body["connected"]:
@@ -915,13 +900,14 @@ class TestHTTPServer(unittest.TestCase):
         self.assertEqual(status, 200)
         assert body is not None
         self.assertTrue(body["deleted"])
+        assert self.addon is not None
         for _ in range(100):
-            if len(self.addon.seen) > 1:  # type: ignore[union-attr]
+            if len(self.addon.seen) > 1:
                 break
             threading.Event().wait(0.02)
         else:
             self.fail("add-on never received the delete command")
-        delete = self.addon.seen[1]  # type: ignore[index]
+        delete = self.addon.seen[1]
         self.assertEqual(delete["command"], "folders.delete")
         self.assertEqual(delete["params"], {"folder_id": "acc1/News"})
 
@@ -950,9 +936,6 @@ class TestHTTPServer(unittest.TestCase):
         self.assertIn("ids", body["error"])
 
     def test_search_without_filter_400(self) -> None:
-        # The README promises 400 for validation errors — the proxy checks the
-        # filter requirement itself instead of letting the add-on's throw
-        # surface as 502.
         status, body = self._request("GET", "/mail/search")
         self.assertEqual(status, 400)
         assert body is not None
@@ -989,7 +972,7 @@ class TestHTTPServer(unittest.TestCase):
         status, headers, data = self._raw_bytes("GET", "/mail/7/attachments/1.2", self._AUTH)
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/pdf")
-        self.assertEqual(data, payload)  # byte-for-byte, not JSON base64
+        self.assertEqual(data, payload)
         command = self._wait_for_command()
         self.assertEqual(command["command"], "message.attachment")
         self.assertEqual(
@@ -1004,7 +987,7 @@ class TestHTTPServer(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(data, b"")
         self.assertEqual(headers.get("Content-Length"), str(len(b"attachment bytes")))
-        command = self._wait_for_command()  # HEAD mirrors GET — the command ran
+        command = self._wait_for_command()
         self.assertEqual(command["command"], "message.attachment")
 
     def test_attachment_download_octet_stream_without_content_type(self) -> None:
@@ -1020,11 +1003,9 @@ class TestHTTPServer(unittest.TestCase):
         self.assertEqual(status, 401)
         status, _, _ = self._raw_bytes("GET", "/mail/7/attachments/1", {"Authorization": "Bearer wrong"})
         self.assertEqual(status, 401)
-        self.assertEqual(addon.seen, [])  # the gate runs before any dispatch
+        self.assertEqual(addon.seen, [])
 
     def test_attachment_download_addon_error_names_the_cap(self) -> None:
-        # AC-9: the size of a stored attachment is only knowable add-on-side,
-        # so the cap failure is the uniform 502 carrying its message.
         self._start_addon(
             lambda c: {
                 "ok": False,
@@ -1043,8 +1024,6 @@ class TestHTTPServer(unittest.TestCase):
         self.assertIn("no attachment data", json.loads(data)["error"])
 
     def test_attachment_download_reflects_only_a_header_safe_content_type(self) -> None:
-        # The bridge's contentType is the only value written verbatim into the
-        # agent's response headers — CRLF there would inject a whole response.
         payload = b"real body"
         b64 = base64.b64encode(payload).decode()
         self._start_addon(
@@ -1054,12 +1033,9 @@ class TestHTTPServer(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(headers["Content-Type"], "application/octet-stream")
         self.assertNotIn("X-Injected", headers)
-        self.assertEqual(data, payload)  # exactly one header block — nothing injected ahead of the body
+        self.assertEqual(data, payload)
 
     def test_attachment_download_refuses_an_oversized_result_proxy_side(self) -> None:
-        # The add-on checks the manifest size; the proxy re-checks its own cap
-        # on the decoded bytes, so "bounded by ATTACHMENT_MAX_BYTES" holds even
-        # against an add-on that does not cooperate.
         b64 = base64.b64encode(b"x" * 2048).decode()
         self._start_addon(lambda c: {"ok": True, "data": {"data": b64}})
         with patch.object(config, "ATTACHMENT_MAX_BYTES", 1024):
@@ -1078,9 +1054,9 @@ class TestHTTPServer(unittest.TestCase):
             self.assertEqual(status, 400)
             assert resp is not None
             self.assertIn("b.bin", resp["error"])
-            self.assertEqual(addon.seen, [])  # nothing entered the queue
+            self.assertEqual(addon.seen, [])
             status, _ = self._request("POST", "/mail/send", {**body, "attachments": [att]})
-            self.assertEqual(status, 200)  # one below the cap alone still passes
+            self.assertEqual(status, 200)
         command = self._wait_for_command()
         self.assertEqual(command["params"]["attachments"], [{"name": "a.bin", "data": blob}])
 
@@ -1117,31 +1093,29 @@ class TestHTTPServer(unittest.TestCase):
 
     def test_attachment_route_refuses_encoded_dots_and_extra_segments(self) -> None:
         for path in (
-            "/mail/7/attachments",  # the collection is not a route
-            "/mail/7/attachments/",  # a trailing slash is not a part name
-            "/mail/7/attachments/1%2e2",  # %2e never becomes a separator or a dot here
+            "/mail/7/attachments",
+            "/mail/7/attachments/",
+            "/mail/7/attachments/1%2e2",
             "/mail/7/attachments/1%2E2",
-            "/mail/7/attachments/1%252e2",  # double encoding stays one opaque segment
+            "/mail/7/attachments/1%252e2",
             "/mail/7/attachments/1.",
             "/mail/7/attachments/1..2",
             "/mail/7/attachments/1;2",
             "/mail/7/attachments/-1",
             "/mail/7/attachments/+1.2",
-            "/mail/7/attachments/1.2%20",  # a trailing space is not part of a part name
-            "/mail/7/attachments/1.2%2f3",  # an encoded slash never reaches the pattern as one
+            "/mail/7/attachments/1.2%20",
+            "/mail/7/attachments/1.2%2f3",
             "/mail/7/attachments/1.2%00",
             "/mail/7/attachments/../../etc/passwd",
             "/mail/7/attachments/1.2/extra",
             "/mail/7/attachments//1.2",
             "/mail/7//attachments/1.2",
-            "/mail/7/ATTACHMENTS/1.2",  # the table is case-sensitive
+            "/mail/7/ATTACHMENTS/1.2",
         ):
             status, _ = self._request("GET", path)
             self.assertEqual(status, 404, path)
 
     def test_attachment_download_takes_its_params_from_the_path_only(self) -> None:
-        # The route declares no query parameters, so none are merged: a query
-        # cannot retarget a download at another message or part.
         b64 = base64.b64encode(b"bytes").decode()
         self._start_addon(lambda c: {"ok": True, "data": {"data": b64}})
         status, _, _ = self._raw_bytes(
@@ -1160,8 +1134,6 @@ class TestHTTPServer(unittest.TestCase):
         config.logger.addHandler(capture)
         try:
             self._request("GET", "/status")
-            # The handler logs after the response bytes go out, so the record
-            # can land a moment after the client sees the reply.
             lines: list[str] = []
             for _ in range(50):
                 lines = [r.getMessage() for r in capture.records]
@@ -1198,12 +1170,12 @@ class TestHTTPServer(unittest.TestCase):
             real_shutdown()
             done.set()
 
-        probe.shutdown = wrapped  # type: ignore[method-assign]
+        probe.shutdown = wrapped
         _shutdown(probe, 15, None)
         self.assertTrue(done.wait(2))
         serve.join(2)
         probe.server_close()
 
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     unittest.main()

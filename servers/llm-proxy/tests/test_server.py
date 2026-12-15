@@ -14,8 +14,8 @@ import unittest
 from email.message import Message
 from unittest.mock import MagicMock, patch
 
-from llm_proxy import config, whitelist  # noqa: E402
-from llm_proxy.server import ProxyHandler, _shutdown, _usage_suffix  # noqa: E402
+from llm_proxy import config, whitelist
+from llm_proxy.server import ProxyHandler, _shutdown, _usage_suffix
 
 
 class _LogCapture(logging.Handler):
@@ -108,10 +108,8 @@ class TestOpenRouterWhitelist(unittest.TestCase):
     def test_models_get_allowed(self) -> None:
         """OpenRouter catalog routes (spec: /models, /models/count, /models/user)."""
         self.assertTrue(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/models"))
-        # spec routes: /model/{author}/{slug} (singular) and /models/.../endpoints
         self.assertTrue(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/model/openai/gpt-4o"))
         self.assertTrue(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/models/openai/gpt-4o/endpoints"))
-        # real flat subroutes: /models/count, /models/user
         self.assertTrue(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/models/count"))
         self.assertTrue(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/models/user"))
         self.assertTrue(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/providers"))
@@ -124,10 +122,8 @@ class TestOpenRouterWhitelist(unittest.TestCase):
     def test_admin_paths_blocked(self) -> None:
         self.assertFalse(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/admin"))
         self.assertFalse(whitelist.is_allowed(whitelist.OPENROUTER, "POST", "/api/v1/keys"))
-        # no bare two-segment /models/{author}/{slug} route in the spec
         self.assertFalse(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/models/openai/gpt-4o"))
         self.assertFalse(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/models/a/b/c"))
-        # account-management routes stay outside the whitelist
         self.assertFalse(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/credits"))
         self.assertFalse(whitelist.is_allowed(whitelist.OPENROUTER, "GET", "/api/v1/keys/user"))
         self.assertFalse(whitelist.is_allowed(whitelist.OPENROUTER, "POST", "/api/v1/guardrails"))
@@ -158,7 +154,6 @@ class TestMlxServeWhitelist(unittest.TestCase):
         self.assertFalse(whitelist.is_allowed(whitelist.MLX_SERVE, "GET", "/admin/shutdown"))
         self.assertFalse(whitelist.is_allowed(whitelist.MLX_SERVE, "GET", "/v1/completions"))
         self.assertFalse(whitelist.is_allowed(whitelist.MLX_SERVE, "POST", "/v1/completions"))
-        # no GET-one-model route in the mlx-serve API docs
         self.assertFalse(whitelist.is_allowed(whitelist.MLX_SERVE, "GET", "/v1/models/some-model"))
 
     def test_admin_routes_blocked(self) -> None:
@@ -258,7 +253,7 @@ class TestConfiguration(unittest.TestCase):
     def test_validate_warns_without_openrouter_key(self) -> None:
         buf = io.StringIO()
         with patch.object(config, "OPENROUTER_API_KEY", ""), contextlib.redirect_stderr(buf):
-            config.validate_config()  # must warn, not exit
+            config.validate_config()
         self.assertIn("OPENROUTER_API_KEY is not set", buf.getvalue())
 
     def test_log_format(self) -> None:
@@ -445,7 +440,7 @@ class TestProxyForwarding(unittest.TestCase):
         """do_GET/HEAD/POST/PUT/PATCH/DELETE should each call _proxy with their method."""
         handler = self._make_handler("/mlx-serve/v1/models", method="GET")
         calls: list[str] = []
-        handler._proxy = calls.append  # type: ignore[method-assign]
+        handler._proxy = lambda method: calls.append(method)
         handler.do_GET()
         handler.do_HEAD()
         handler.do_POST()

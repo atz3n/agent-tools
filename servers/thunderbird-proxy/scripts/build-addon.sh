@@ -1,9 +1,5 @@
 #!/bin/bash
 
-# Packages the Thunderbird add-on (addon/) into an .xpi that can be installed
-# through Thunderbird's "Install Add-on From File" dialog. Dev-only files
-# (__test__/, dotfiles, previously built archives) are excluded; the archive is
-# named after the version in addon/manifest.json.
 
 ###################################################################################################
 # CONFIGURATION

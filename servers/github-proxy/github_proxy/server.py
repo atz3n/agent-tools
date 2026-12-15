@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import http.server
+import json
 import signal
 import threading
 from urllib.parse import urlparse
@@ -38,28 +39,30 @@ def _shutdown(server: http.server.HTTPServer, signum: int, frame: object) -> Non
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
     """Forward allowed PR/issue requests to GitHub; reject everything else."""
 
+    def _send_error(self, status: int, message: str) -> None:
+        body = json.dumps({"error": message}).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _proxy(self, method: str) -> None:
-        raw_path = normalize_path(self.path)  # rewrite alias paths (e.g. requested-reviewers)
-        path = raw_path.split("?")[0]  # strip query params for whitelist matching
+        raw_path = normalize_path(self.path)
+        path = raw_path.split("?")[0]
         try:
             content_length = int(self.headers.get("Content-Length", 0))
         except ValueError:
-            content_length = -1  # malformed or negative — both rejected below
+            content_length = -1
         if content_length < 0:
             logger.info(f"{method} {self.path} 400 from {self.client_address[0]}")
-            self.send_response(400)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"error":"invalid Content-Length header"}')
+            self._send_error(400, "invalid Content-Length header")
             return
         body = self.rfile.read(content_length)
 
         if not is_allowed_endpoint(path):
             logger.info(f"{method} {raw_path} 404 from {self.client_address[0]}")
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"error":"endpoint not allowed"}')
+            self._send_error(404, "endpoint not allowed")
             return
 
         parsed = urlparse(TARGET)
@@ -68,7 +71,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             hostname, parsed.port or 443, timeout=30
         )
 
-        # Accept can arrive twice with different MIME types; GitHub wants one merged value
         combine = {"accept"}
         headers: dict[str, str] = {}
         for key, value in self.headers.items():
@@ -78,7 +80,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             else:
                 headers[lk] = value
 
-        # The credential is the proxy's own: a client Authorization never reaches GitHub
         headers["authorization"] = f"Bearer {TOKEN}"
         headers["host"] = "api.github.com"
         headers.setdefault("user-agent", "pr-proxy/1.0")
@@ -91,13 +92,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             resp = conn.getresponse()
             data = resp.read()
         except (http.client.HTTPException, OSError) as exc:
-            # Unreachable/slow GitHub — a clean 502 with one log line, never
-            # a dropped connection with a traceback.
             logger.info(f"{method} {raw_path} 502 from {self.client_address[0]} ({exc})")
-            self.send_response(502)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"error":"upstream request failed"}')
+            self._send_error(502, "upstream request failed")
             return
         finally:
             conn.close()
@@ -138,11 +134,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 # Main
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     validate_config()
 
     server = http.server.ThreadingHTTPServer((BIND_HOST, PORT), ProxyHandler)
-    server.daemon_threads = True  # in-flight requests must not block shutdown
+    server.daemon_threads = True
     logger.info("PR/issue proxy listening on %s:%d -> %s", BIND_HOST, PORT, TARGET)
     for endpoint in ALLOWED_PATHS:
         logger.info("  %s", endpoint)

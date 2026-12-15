@@ -1,6 +1,5 @@
 #!/bin/bash
 
-# Stops and removes the odoo-proxy container
 
 ###################################################################################################
 # CONFIGURATION

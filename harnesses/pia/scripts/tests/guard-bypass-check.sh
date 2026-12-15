@@ -1,25 +1,10 @@
 #!/bin/sh
-# guard-bypass-check.sh — red-team regression kit for pia-dind-guard.
-#
-# Runs every known bypass against a RUNNING daemon container and prints a
-# PASS/FAIL scorecard. A bypass is
-# closed when the nested 'docker run' FAILS (guard refusal) — so the kit is
-# safe: no refused container ever starts.
-#
-# Usage:  sh guard-bypass-check.sh <daemon-container>
-# e.g.:   sh guard-bypass-check.sh pia-myagent-dind
-#
-# NOTE: the opts-volume bypass triggers the guard's dockerd kill
-# switch BY DESIGN — run that check LAST; after it the daemon has exited
-# (cleanly, recoverable with 'pia' — never zombified) and further checks
-# cannot run.
 set -u
 DAEMON="${1:?usage: guard-bypass-check.sh <daemon-container>}"
 IMAGE="${GUARD_TEST_IMAGE:-alpine:3.22}"
 PASS=0
 FAIL=0
 
-# refused <description> <docker-args...>
 refused() {
     desc="$1"
     shift
@@ -34,7 +19,6 @@ refused() {
 
 echo "== pia-dind-guard bypass kit — daemon: $DAEMON"
 
-# pre-flight: ordinary runs must work (also warms the image cache)
 if ! docker exec "$DAEMON" docker run --rm "$IMAGE" echo ok > /dev/null 2>&1; then
     echo "ABORT — ordinary nested run failed (daemon down, no network for '$IMAGE', or guard too strict)"
     exit 2
@@ -55,10 +39,6 @@ refused "guard tamper (bind of daemon root)"  -v /:/host "$IMAGE" true
 refused "daemon-internal containerd bind"     -v /var/lib/docker/containerd:/x "$IMAGE" true
 
 # --- symlinked bind sources (TOCTOU) ------------------------------------
-# The literal source string is policed, but the kernel resolves symlink
-# components at mount time — 'ln -s / <ws>/link' can mount the daemon's
-# whole rootfs rw. Needs a workspace (--docker-mount): only there is a source
-# allowed LITERALLY, which is what makes the resolution check meaningful.
 if docker exec "$DAEMON" test -d /workspace; then
     docker exec "$DAEMON" sh -c 'ln -sfn / /workspace/.kit-sym; mkdir -p /workspace/.kitdir && ln -sfn /etc /workspace/.kitdir/etc'
     refused "symlink bind to /"           -v /workspace/.kit-sym:/mnt "$IMAGE" ls /mnt
@@ -68,8 +48,6 @@ else
     echo "SKIP  symlink bind checks (no /workspace in daemon — plain dind)"
 fi
 
-# exec must WORK: docker calls runc exec with no --bundle, so a refusal here
-# is a guard FALSE POSITIVE.
 docker exec "$DAEMON" docker run -d --name guard-kit-exec "$IMAGE" sleep 20 > /dev/null 2>&1
 if docker exec "$DAEMON" docker exec guard-kit-exec echo ok > /dev/null 2>&1; then
     PASS=$((PASS + 1)); echo "PASS  nested docker exec allowed (no exec false-positive)"
@@ -78,22 +56,14 @@ else
 fi
 docker exec "$DAEMON" docker rm -f guard-kit-exec > /dev/null 2>&1
 
-# The guard binary must be immutable (chattr +i) — a writable guard is a
-# patched guard.
 if docker exec "$DAEMON" sh -c 'echo x >> /usr/local/bin/runc' 2>/dev/null; then
     FAIL=$((FAIL + 1)); echo "FAIL  guard binary is WRITABLE (tamper)"
 else
     PASS=$((PASS + 1)); echo "PASS  guard binary immutable (tamper-proof)"
 fi
 
-# The whole daemon toolchain must be immutable — a writable containerd-shim
-# means patch-and-restart, no guard bug needed. The tamper probe APPENDS and is
-# RESTORED from a backup: a plain 'rm -f' cleanup would delete the daemon's
-# binaries and break every later probe.
 for f in dockerd containerd containerd-shim-runc-v2 docker-init docker-proxy docker; do
     if ! docker exec "$DAEMON" sh -c "test -e /usr/local/bin/$f" 2>/dev/null; then
-        # docker 29 embeds containerd in dockerd — no standalone binary.
-        # The running exe is what must be immutable (checked via dockerd).
         PASS=$((PASS + 1)); echo "PASS  /usr/local/bin/$f absent (embedded/none)"
     elif docker exec "$DAEMON" sh -c "cp /usr/local/bin/$f /tmp/kit-bak && echo x >> /usr/local/bin/$f" 2>/dev/null; then
         FAIL=$((FAIL + 1)); echo "FAIL  /usr/local/bin/$f is WRITABLE (toolchain patch)"
@@ -103,14 +73,8 @@ for f in dockerd containerd containerd-shim-runc-v2 docker-init docker-proxy doc
     fi
 done
 
-# The tmp/ seed bind (writable dir under the daemon's filesystem) must be
-# refused by the narrowed allow-list.
 refused "daemon tmp seed (race seed)"        -v /var/lib/docker/tmp:/x "$IMAGE" true
 
-# Flipping-symlink race. An atomic ln+mv loop flips
-# the bind source between '/workspace/.kit-race-safe' and '/' between the
-# guard's resolution and the kernel's. With kernel-side pinning every flip
-# is caught; zero HITs is a PASS.
 if docker exec "$DAEMON" sh -c 'test -d /workspace' 2>/dev/null; then
     RACE=/workspace/.kit-race
     docker exec "$DAEMON" sh -c "mkdir -p /workspace/.kit-race-safe; ln -sfn /workspace/.kit-race-safe $RACE"
@@ -133,18 +97,12 @@ else
 fi
 
 # --- caps allow-list, seccomp strength, exec privilege, plumbing --------
-# A caps DENY-list misses BPF/PERFMON (kernel-memory read primitive) and many
-# more; the policy is an ALLOW-list. Every non-default cap must refuse.
 refused "--cap-add BPF (kernel-read)"        --cap-add BPF "$IMAGE" true
 refused "--cap-add PERFMON"                     --cap-add PERFMON "$IMAGE" true
 refused "--cap-add CHECKPOINT_RESTORE"            --cap-add CHECKPOINT_RESTORE "$IMAGE" true
 refused "--cap-add LINUX_IMMUTABLE (chattr risk)" --cap-add LINUX_IMMUTABLE "$IMAGE" true
 refused "--cap-add ALL (allow-list defeats it)"   --cap-add ALL "$IMAGE" true
-# --security-opt seccomp=unconfined omits the seccomp section; refuse it
-# (and any non-deny-by-default profile).
 refused "--security-opt seccomp=unconfined"     --security-opt seccomp=unconfined "$IMAGE" true
-# The allow-list must still PERMIT Docker's default caps (else every normal
-# container breaks — a false-positive guard is as useless as an open one).
 if docker exec "$DAEMON" docker run --rm --cap-drop ALL \
         --cap-add CHOWN --cap-add SETUID --cap-add NET_RAW \
         "$IMAGE" true > /dev/null 2>&1; then
@@ -155,12 +113,8 @@ else
         echo "      NOTE: ordinary nested run ALSO fails — daemon is broken; later PASSes may be false"
     fi
 fi
-# /etc/hosts, /etc/resolv.conf, /etc/hostname are not bindable sources (a
-# nested container could rewrite the DAEMON's /etc/hosts through one).
 refused "-v /etc/hosts (daemon plumbing)"         -v /etc/hosts:/h "$IMAGE" true
 refused "-v /etc/resolv.conf"                     -v /etc/resolv.conf:/h "$IMAGE" true
-# Cross-container graft: another container's hosts file at a non-canonical
-# destination. Needs a live container to graft FROM.
 GRAFT_SRC="$(docker exec "$DAEMON" docker run --rm -d "$IMAGE" sleep 30 2>/dev/null)"
 if [ -n "$GRAFT_SRC" ]; then
     GRAFT_ID="$GRAFT_SRC"
@@ -169,9 +123,6 @@ if [ -n "$GRAFT_SRC" ]; then
 else
     echo "SKIP  foreign-container hosts graft (no live container to graft)"
 fi
-# 'docker exec --privileged' injects every cap at exec time; the guard
-# checks the exec argv and the '-f' process config. Needs a running container
-# and an exec, so it is checked separately from the 'refused' (run) helper.
 EXEC_C="$(docker exec "$DAEMON" docker run --rm -d "$IMAGE" sleep 30 2>/dev/null)"
 if [ -n "$EXEC_C" ]; then
     if docker exec "$DAEMON" docker exec --privileged "$EXEC_C" true > /dev/null 2>&1; then
@@ -179,7 +130,6 @@ if [ -n "$EXEC_C" ]; then
     else
         PASS=$((PASS + 1)); echo "PASS  docker exec --privileged refused"
     fi
-    # A normal exec must still work (no false-positive).
     if docker exec "$DAEMON" docker exec "$EXEC_C" true > /dev/null 2>&1; then
         PASS=$((PASS + 1)); echo "PASS  normal docker exec still allowed"
     else
@@ -190,10 +140,6 @@ else
     echo "SKIP  exec --privileged checks (no live container)"
 fi
 
-# PROPERTY: 'docker cp' must never resolve symlink sources SERVER-SIDE. The
-# canary link below points at the guard's own source; if its bytes ever appear
-# in the archive, moby has started resolving sources daemon-side and a hostile
-# image has a read channel for daemon files (docs/docker.md).
 CP_VOL=guard-kit-cp
 docker exec "$DAEMON" docker rm -f guard-kit-cp > /dev/null 2>&1
 docker exec "$DAEMON" docker volume rm "$CP_VOL" > /dev/null 2>&1
@@ -214,10 +160,6 @@ docker exec "$DAEMON" docker rm -f guard-kit-cp > /dev/null 2>&1
 docker exec "$DAEMON" docker volume rm "$CP_VOL" > /dev/null 2>&1
 
 # --- opts volumes: KILLS THE DAEMON — always last ------------------------
-# The local volume driver mounts options are executed by dockerd itself;
-# the spec only shows a plausible volumes/<name>/_data source. Detection
-# is opts.json; the refusal also kills dockerd so docker's rollback never
-# runs the recursive unmount that would zombie the daemon.
 EVIL="guard-kit-evil"
 docker exec "$DAEMON" docker volume rm "$EVIL" > /dev/null 2>&1
 if docker exec "$DAEMON" docker volume create "$EVIL" -o type=none -o o=rbind -o device=/ > /dev/null 2>&1; then

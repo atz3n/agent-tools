@@ -39,7 +39,6 @@ def main() -> int:
     if not found:
         print("(no agent_end text found)", file=sys.stderr)
 
-    # agent_settled: expect "aborted":false
     tail = lines[-1] if lines else ""
     flag = re.search(r'"aborted":[a-z]*', tail)
     print(flag.group(0) if flag else '"aborted":<not found in last line>', file=sys.stderr)
