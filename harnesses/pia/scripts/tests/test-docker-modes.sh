@@ -476,7 +476,7 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: no doc gives the detached-service repair command"; FAIL=$((FAIL + 1))
 fi
 
-rootless_doc="$(sed -n '/^#### Verifying a rootless host$/,/^## /p' "$REPO_ROOT/harnesses/pia/README.md")"
+rootless_doc="$(sed -n '/^## Verifying a rootless host$/,$p' "$REPO_ROOT/harnesses/pia/docs/network.md")"
 rootless_gaps=""
 for marker in 'name=rootless' 'openrouter/v1/models' 'example.com' '--docker' 'iptables -S FORWARD' 'doctor fix network'; do
     echo "$rootless_doc" | grep -qF -- "$marker" || rootless_gaps="${rootless_gaps} ${marker}"
