@@ -20,19 +20,10 @@ from urllib.parse import parse_qs, unquote
 
 from . import config
 
-# Message ids are the numeric session keys Thunderbird hands out (the add-on
-# converts them with Number()), so digits only — a route accepting arbitrary
-# text would shadow the literal /mail/* paths.
 _MESSAGE_ID = r"\d+"
 
-# Thunderbird folder ids commonly contain '/' (IMAP ids look like
-# "account3/INBOX/News"), so callers must percent-encode it; the pattern
-# refuses a literal '/', so routing never sees a decoded separator.
 _FOLDER_ID = r"[^/?]+"
 
-# The one key Thunderbird's getAttachmentFile accepts is the dotted MIME part
-# name ("1", "1.2") that listAttachments reports and getFull's parts carry;
-# anything else under /mail/{id}/attachments/ is a 404.
 _PART_NAME = r"\d+(?:\.\d+)*"
 
 
@@ -42,7 +33,7 @@ class Endpoint:
 
     method: str
     pattern: re.Pattern[str]
-    command: str | None  # None = served by the proxy itself (no add-on round-trip)
+    command: str | None
     path_params: tuple[str, ...] = ()
     query_params: tuple[str, ...] = field(default=())
 
@@ -98,16 +89,8 @@ ENDPOINTS: tuple[Endpoint, ...] = (
     _endpoint("DELETE", rf"^/mail/(?P<message_id>{_MESSAGE_ID})$", "message.delete", path_params=("message_id",)),
 )
 
-# Closed command set — derived from the agent-face table, and pinned against
-# tests/command-set.json by both suites (test_server.py here, the node test for
-# the add-on dispatcher), so a command whitelisted on one side and missed on
-# the other fails a test instead of failing at runtime.
 COMMANDS: frozenset[str] = frozenset(e.command for e in ENDPOINTS if e.command)
 
-# Add-on face: exact (method, path) pairs, handled before the agent table.
-# /addon/status is the add-on's own health probe (options page "Test
-# connection") — the agent-face /status needs the agent token, which the
-# add-on does not hold.
 ADDON_ENDPOINTS: frozenset[tuple[str, str]] = frozenset(
     {("POST", "/addon/hello"), ("GET", "/addon/poll"), ("POST", "/addon/result"), ("GET", "/addon/status")}
 )
@@ -169,9 +152,6 @@ def _recipient_list(value: object, field: str, item_label: str = "strings", allo
 
 ATTACHMENT_KEYS = frozenset({"name", "contentType", "data"})
 
-# Outgoing attachment metadata reaches the MIME headers of mail sent as the
-# user, so a control character in it is header injection and both fields are
-# refused if they carry one or exceed this length.
 ATTACHMENT_TEXT_MAX = 255
 _UNSAFE_TEXT = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -208,7 +188,7 @@ def _attachments(value: object) -> tuple[list[dict[str, Any]] | None, str]:
         data = item.get("data")
         if not isinstance(data, str) or not data.strip():
             return None, f"attachments[{index}] data is required and must be a base64 string"
-        encoded = re.sub(r"\s", "", data)  # accept line-wrapped base64; the add-on's atob will not see newlines
+        encoded = re.sub(r"\s", "", data)
         try:
             raw = base64.b64decode(encoded, validate=True)
         except ValueError:
@@ -283,7 +263,7 @@ def validate_mail_body(body: bytes) -> tuple[dict[str, Any] | None, str]:
         attachments, error = _attachments(payload["attachments"])
         if attachments is None:
             return None, error
-        if attachments:  # [] is valid and identical to omitting the field
+        if attachments:
             params["attachments"] = attachments
     return params, ""
 
@@ -307,9 +287,6 @@ def validate_update_body(body: bytes) -> tuple[dict[str, Any] | None, str]:
     if "junk" in payload and not isinstance(payload["junk"], bool):
         return None, "junk must be a boolean"
     if "junk" in payload and "moveTo" in payload:
-        # The add-on's junk handling moves the message to the account's Junk
-        # folder itself; a moveTo in the same request would be silently
-        # overridden — refuse instead of pretending both happened.
         return None, "moveTo cannot be combined with junk — junk moves the message to the account's Junk folder"
     params, error = _flag_params(payload)
     if params is None:
@@ -419,7 +396,6 @@ def _flag_params(payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str]:
     if "starred" in payload and not isinstance(payload["starred"], bool):
         return None, "starred must be a boolean"
     if "tags" in payload:
-        # An empty array is valid — it clears the messages' tags.
         error = _recipient_list(payload["tags"], "tags", "tag names", allow_empty=True)
         if error:
             return None, error

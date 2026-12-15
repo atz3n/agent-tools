@@ -12,12 +12,12 @@ import unittest
 from email.message import Message
 from unittest.mock import MagicMock, patch
 
-from github_proxy import (  # noqa: E402
-    config,  # noqa: E402
-    whitelist,  # noqa: E402
+from github_proxy import (
+    config,
+    whitelist,
 )
-from github_proxy import server as _server  # noqa: E402
-from github_proxy.server import ProxyHandler, _shutdown  # noqa: E402
+from github_proxy import server as _server
+from github_proxy.server import ProxyHandler, _shutdown
 
 
 class _LogCapture(logging.Handler):
@@ -491,7 +491,6 @@ class TestTokenValidation(unittest.TestCase):
         with patch.dict(os.environ, {'GITHUB_PERSONAL_ACCESS_TOKEN': 'test_token'}):
             import importlib
             importlib.reload(config)
-            # Should not raise
             config.validate_config()
 
     def test_validate_token_without_token(self) -> None:
@@ -800,7 +799,7 @@ class TestProxyForwarding(unittest.TestCase):
         """do_GET/HEAD/POST/PATCH/PUT/DELETE should each call _proxy with their method."""
         handler = self._make_handler('/user')
         calls: list[str] = []
-        handler._proxy = calls.append  # type: ignore[method-assign]
+        handler._proxy = calls.append
         handler.do_GET()
         handler.do_HEAD()
         handler.do_POST()

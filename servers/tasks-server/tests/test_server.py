@@ -15,11 +15,10 @@ import unittest
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
-# Ensure tasks_server is importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tasks_server import config, storage, whitelist  # noqa: E402
-from tasks_server.server import ProxyHandler, _log, _shutdown  # noqa: E402
+from tasks_server import config, storage, whitelist
+from tasks_server.server import ProxyHandler, _log, _shutdown
 
 
 class _LogCapture(logging.Handler):
@@ -187,9 +186,7 @@ class TestFrontmatterParsing(unittest.TestCase):
         """_filename_from_title should produce {id:03d}_{slug}.md."""
         self.assertEqual(storage._filename_from_title(1, "Fix login bug"), '001_fix-login-bug.md')
         self.assertEqual(storage._filename_from_title(42, "Add feature"), '042_add-feature.md')
-        # Spaces and special chars are stripped
         self.assertEqual(storage._filename_from_title(3, "Hello, world!"), '003_hello-world.md')
-        # Empty/whitespace title falls back to "untitled"
         self.assertEqual(storage._filename_from_title(5, ""), '005_untitled.md')
 
 
@@ -206,8 +203,6 @@ class TestTaskCRUD(unittest.TestCase):
         self.tmpdir = tempfile.mkdtemp()
         self._orig_tasks_dir = config.TASKS_DIR
         config.TASKS_DIR = self.tmpdir
-        # Initialize counter — pass dir explicitly since config.TASKS_DIR is
-        # evaluated at import time and won't reflect the test override.
         config.init_tasks_dir(self.tmpdir)
 
     def tearDown(self) -> None:
@@ -234,7 +229,6 @@ class TestTaskCRUD(unittest.TestCase):
         self.assertEqual(task['filename'], '001_move-me.md')
         self.assertTrue(os.path.exists(os.path.join(self.tmpdir, 'beta', '001_move-me.md')))
         self.assertFalse(os.path.exists(os.path.join(self.tmpdir, 'alpha', '001_move-me.md')))
-        # The source project directory is kept, even when now empty
         self.assertIn('alpha', storage.list_projects())
 
     def test_update_task_invalid_project_ignored(self) -> None:
@@ -286,7 +280,6 @@ class TestTaskCRUD(unittest.TestCase):
         assert updated is not None
         self.assertEqual(updated['title'], 'New title')
         self.assertEqual(updated['status'], 'closed')
-        # Filename should be renamed to match new title
         self.assertEqual(updated['filename'], '001_new-title.md')
         self.assertTrue(os.path.exists(os.path.join(self.tmpdir, 'p1', '001_new-title.md')))
         self.assertFalse(os.path.exists(os.path.join(self.tmpdir, 'p1', '001_old-title.md')))
@@ -314,7 +307,6 @@ class TestTaskCRUD(unittest.TestCase):
     def test_counter_persistence(self) -> None:
         """Counter should survive across get/create calls (simulating restart)."""
         storage.create_task(title="Task 1", project="p1")
-        # Simulate restart by re-reading counter
         next_id = storage._read_counter()
         self.assertEqual(next_id, 2)
 
@@ -323,7 +315,6 @@ class TestTaskCRUD(unittest.TestCase):
         storage.create_task(title="B", project="beta")
         tasks = storage.list_tasks()
         self.assertEqual(len(tasks), 2)
-        # Each task should include its filename
         self.assertIn('filename', tasks[0])
 
     def test_list_tasks_filter_by_project(self) -> None:
@@ -411,7 +402,6 @@ class _FakeHandler:
 
     def write(self, data: bytes) -> None:
         self.response_body += data
-        # Also record on wfile MagicMock for compatibility
         self.wfile.write(data)
 
 
@@ -536,7 +526,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         self._capture_send(handler)
         handler._handle_task_update(1)
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
-        return handler.sent_status, body  # type: ignore[attr-defined,no-any-return]
+        return handler.sent_status, body
 
     def test_patch_invalid_status_rejected(self) -> None:
         status_code, body = self._patch_status('invented')
@@ -555,7 +545,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         handler.headers.replace_header('Content-Length', str(len(payload)))
         self._capture_send(handler)
         handler._handle_task_create()
-        self.assertEqual(handler.sent_status, 400)  # type: ignore[attr-defined]
+        self.assertEqual(handler.sent_status, 400)
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
         self.assertIn('invalid status', body['error'])
 
@@ -568,7 +558,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         self._capture_send(handler)
         handler._handle_task_create()
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
-        return handler.sent_status, body  # type: ignore[attr-defined,no-any-return]
+        return handler.sent_status, body
 
     def _patch_body(self, payload_obj: object) -> tuple[int, dict]:
         """PATCH a JSON body onto a fresh task and return (status, body)."""
@@ -580,7 +570,7 @@ class TestHandlerEndpoints(unittest.TestCase):
         self._capture_send(handler)
         handler._handle_task_update(1)
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
-        return handler.sent_status, body  # type: ignore[attr-defined,no-any-return]
+        return handler.sent_status, body
 
     def test_post_nonstring_title_rejected(self) -> None:
         status_code, body = self._post_body({"title": 123})
@@ -728,7 +718,7 @@ class TestHandlerEndpoints(unittest.TestCase):
 
     def _sent(self, handler: Any) -> tuple[int, dict]:
         body = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
-        return handler.sent_status, body  # type: ignore[attr-defined,no-any-return]
+        return handler.sent_status, body
 
     def _capture_status(self, handler: Any) -> None:
         self._capture_send(handler)
@@ -886,7 +876,7 @@ class TestStaticFileServing(unittest.TestCase):
         404 cleanly instead of raising IsADirectoryError."""
         handler = _make_handler()
         handler.path = '/css/'
-        handler._handle_static()  # must not raise
+        handler._handle_static()
         data = json.loads(cast(MagicMock, handler.wfile).write.call_args[0][0])
         self.assertEqual(data['error'], 'file not found')
 
@@ -948,7 +938,6 @@ class TestParseValue(unittest.TestCase):
 
     def test_quoted_string_with_comma(self) -> None:
         """Quoted strings containing commas should not be split into arrays."""
-        # Quote stripping must happen before the comma check
         result = storage._parse_value('"hello, world"')
         self.assertEqual(result, 'hello, world')
 
@@ -1307,7 +1296,7 @@ class TestTaskUpdateEdgeCases(unittest.TestCase):
         handler = cast(Any, _make_handler())
         handler.path = '/tasks/1'
         raw = b'nope{{}'
-        del handler.headers['Content-Length']  # HTTPMessage assignment appends, not replaces
+        del handler.headers['Content-Length']
         handler.headers['Content-Length'] = str(len(raw))
         handler.rfile = io.BytesIO(raw)
         handler._handle_task_update(1)
@@ -1483,7 +1472,7 @@ class TestStorageEdgeCases(unittest.TestCase):
         self._write_stray_file()
         task = storage.get_task(1)
         self.assertIsNotNone(task)
-        self.assertEqual(task['title'], 'Real task')  # type: ignore[index]
+        self.assertEqual(task['title'], 'Real task')
 
     def test_delete_task_skips_non_task_files(self) -> None:
         """delete_task must ignore stray files and still find the task."""
@@ -1511,9 +1500,9 @@ class TestRequestBodyValidation(unittest.TestCase):
         sent: list[tuple[int, dict]] = []
 
         def _send(status: int, data: dict | list) -> None:
-            sent.append((status, data))  # type: ignore[arg-type]
+            sent.append((status, data))
 
-        handler._send_json = _send  # type: ignore[method-assign]
+        handler._send_json = _send
         invoke(handler)
         self.assertEqual(len(sent), 1)
         return sent[0]
@@ -1730,7 +1719,7 @@ class TestDueDateFormat(unittest.TestCase):
             handler.rfile = io.BytesIO(raw)
             handler.headers.replace_header('Content-Length', str(len(raw)))
             sent: list[tuple[int, dict]] = []
-            handler._send_json = lambda s, d: sent.append((s, d))  # type: ignore[method-assign]
+            handler._send_json = lambda s, d: sent.append((s, d))
             handler._handle_task_create()
             return sent[0]
         finally:
@@ -1758,7 +1747,7 @@ class TestDueDateFormat(unittest.TestCase):
         handler.rfile = io.BytesIO(raw)
         handler.headers.replace_header('Content-Length', str(len(raw)))
         sent: list[tuple[int, dict]] = []
-        handler._send_json = lambda s, d: sent.append((s, d))  # type: ignore[method-assign]
+        handler._send_json = lambda s, d: sent.append((s, d))
         handler._handle_task_update(1)
         self.assertEqual(sent[0][0], 400)
         self.assertEqual(sent[0][1]['error'], 'due_date must be a YYYY-MM-DD string or null')
@@ -1825,9 +1814,6 @@ class TestUiEscaping(unittest.TestCase):
 
     def test_default_project_option_is_conditional(self) -> None:
         """The hardcoded 'default' option must not duplicate a real project."""
-        # Both dropdowns that can show 'default' must gate on the dynamic list
-        # already containing it, and generate the option into a local rather
-        # than appending it unconditionally.
         self.assertGreaterEqual(self.src.count("projects.includes('default')"), 2)
         self.assertIn("projects.includes('default') ? '' :", self.src)
 
@@ -1907,7 +1893,7 @@ class TestProjectNameCollision(unittest.TestCase):
         handler.rfile = io.BytesIO(raw)
         handler.headers.replace_header('Content-Length', str(len(raw)))
         sent: list[tuple[int, dict]] = []
-        handler._send_json = lambda s, d: sent.append((s, d))  # type: ignore[method-assign]
+        handler._send_json = lambda s, d: sent.append((s, d))
         handler_method(handler)
         return sent[0]
 
@@ -1961,7 +1947,7 @@ class TestDueDateCalendar(unittest.TestCase):
         handler.rfile = io.BytesIO(raw)
         handler.headers.replace_header('Content-Length', str(len(raw)))
         sent: list[tuple[int, dict]] = []
-        handler._send_json = lambda s, d: sent.append((s, d))  # type: ignore[method-assign]
+        handler._send_json = lambda s, d: sent.append((s, d))
         handler._handle_task_create()
         return sent[0]
 
@@ -1972,7 +1958,7 @@ class TestDueDateCalendar(unittest.TestCase):
         handler.rfile = io.BytesIO(raw)
         handler.headers.replace_header('Content-Length', str(len(raw)))
         sent: list[tuple[int, dict]] = []
-        handler._send_json = lambda s, d: sent.append((s, d))  # type: ignore[method-assign]
+        handler._send_json = lambda s, d: sent.append((s, d))
         handler._handle_task_update(1)
         return sent[0]
 

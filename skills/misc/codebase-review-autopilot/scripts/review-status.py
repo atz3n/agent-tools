@@ -61,7 +61,7 @@ def main() -> int:
     findings: dict[str, tuple[str, str, str]] = {}
 
     for line in lines:
-        if passes == 0:  # header region only — see the Overall status note above
+        if passes == 0:
             m = OVERALL.search(line)
             if m:
                 overall = m.group(1)

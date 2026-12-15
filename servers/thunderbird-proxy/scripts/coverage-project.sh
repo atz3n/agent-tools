@@ -1,7 +1,5 @@
 #!/bin/bash
 
-# Runs the unit tests under coverage.py and fails if coverage drops below the
-# fail_under threshold configured in pyproject.toml.
 
 ###################################################################################################
 # CONFIGURATION

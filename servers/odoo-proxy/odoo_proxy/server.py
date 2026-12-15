@@ -166,7 +166,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"error": "invalid Content-Length header"})
             return
         if content_length < 0:
-            # A negative length would make rfile.read() read until EOF.
             _log("POST", self.path, 400, self.client_address[0])
             self._send_json(400, {"error": "invalid Content-Length header"})
             return
@@ -225,7 +224,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         match method:
             case "GET":
-                # Handlers log the real status once the response is known.
                 match path:
                     case "/task/data":
                         self._handle_task_data(params)
@@ -249,8 +247,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         self._proxy("GET")
 
     def do_HEAD(self) -> None:
-        # Enters _proxy so HEAD gets the same 405 + flat error + log line
-        # as any other unsupported method instead of BaseHTTP's 501.
         self._proxy("HEAD")
 
     def do_POST(self) -> None:
@@ -280,11 +276,11 @@ _session_config: dict = {}
 # Main
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     _session_config = load_config()
 
     server = http.server.ThreadingHTTPServer((BIND_HOST, PORT), ProxyHandler)
-    server.daemon_threads = True  # in-flight requests must not block shutdown
+    server.daemon_threads = True
     logger.info("Odoo proxy listening on %s:%d", BIND_HOST, PORT)
     logger.info("  GET /task/data?id=<task_id>    — task fields")
     logger.info("  GET /task/messages?id=<id>     — thread messages")

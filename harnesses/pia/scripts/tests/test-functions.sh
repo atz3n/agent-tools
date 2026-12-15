@@ -168,7 +168,6 @@ fi
 
 # --- Verify MOUNT_DIR (field 4) and SSH_FLAG (field 5) are correctly output ---
 
-# Test MOUNT_DIR with -m short form
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options -m /tmp my-container)
 if [ "$(echo "$result" | cut -d'|' -f4)" = "/tmp" ]; then
     TOTAL=$((TOTAL + 1))
@@ -180,7 +179,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test MOUNT_DIR with --mount long form
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options --mount /some/path my-container)
 if [ "$(echo "$result" | cut -d'|' -f4)" = "/some/path" ]; then
     TOTAL=$((TOTAL + 1))
@@ -192,7 +190,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test SSH_FLAG with -s short form
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options -s my-container)
 if [ "$(echo "$result" | cut -d'|' -f5)" = "yes" ]; then
     TOTAL=$((TOTAL + 1))
@@ -204,7 +201,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test SSH_FLAG with --ssh long form
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options --ssh my-container)
 if [ "$(echo "$result" | cut -d'|' -f5)" = "yes" ]; then
     TOTAL=$((TOTAL + 1))
@@ -216,7 +212,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test both MOUNT_DIR and SSH_FLAG together
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options -m /tmp my-container --ssh)
 if [ "$(echo "$result" | cut -d'|' -f4)" = "/tmp" ] && [ "$(echo "$result" | cut -d'|' -f5)" = "yes" ]; then
     TOTAL=$((TOTAL + 1))
@@ -228,7 +223,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test MOUNT_DIR is empty when no -m flag
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options my-container)
 if [ "$(echo "$result" | cut -d'|' -f4)" = "" ]; then
     TOTAL=$((TOTAL + 1))
@@ -240,7 +234,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test SSH_FLAG is empty when no --ssh flag
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options my-container)
 if [ "$(echo "$result" | cut -d'|' -f5)" = "" ]; then
     TOTAL=$((TOTAL + 1))
@@ -263,7 +256,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test -t flag is rejected as unknown option
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options -t my-container)
 if [ "$(echo "$result" | cut -d'|' -f3)" = "1" ]; then
     TOTAL=$((TOTAL + 1))
@@ -275,7 +267,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test --docker flag is accepted (not an invalid option)
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options --docker my-container)
 if [ "$(echo "$result" | cut -d'|' -f3)" = "0" ] && [ "$(extract_name_only "$result")" = "my-container" ]; then
     TOTAL=$((TOTAL + 1))
@@ -287,7 +278,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test DOCKER_MODE (field 7) is set with --docker — shorthand for 'dind'
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options --docker my-container)
 if [ "$(echo "$result" | cut -d'|' -f7)" = "dind" ]; then
     TOTAL=$((TOTAL + 1))
@@ -299,7 +289,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test DOCKER_MODE is empty when no --docker flag
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options my-container)
 if [ "$(echo "$result" | cut -d'|' -f7)" = "" ]; then
     TOTAL=$((TOTAL + 1))
@@ -311,7 +300,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test --docker combined with -m and --ssh
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options -m /tmp my-container --ssh --docker)
 if [ "$(extract_name_only "$result")" = "my-container" ] && [ "$(echo "$result" | cut -d'|' -f4)" = "/tmp" ] && [ "$(echo "$result" | cut -d'|' -f5)" = "yes" ] && [ "$(echo "$result" | cut -d'|' -f7)" = "dind" ]; then
     TOTAL=$((TOTAL + 1))
@@ -353,9 +341,6 @@ fi
 
 eval "$(sed -n '/^container_id/,/^}/p' "$AGENTS")"
 
-# Positive: stub 'docker' so the test does not depend on a live daemon —
-# container_id must call 'docker container inspect -f {{.Id}} <name>' and
-# return the ID from stdout.
 docker() {
     if [ "$1" = "container" ] && [ "$2" = "inspect" ] && [ "$3" = "-f" ] && \
        [ "$4" = "{{.Id}}" ] && [ "$5" = "pia-fake-name" ]; then
@@ -366,8 +351,6 @@ cid="$(container_id "pia-fake-name")"
 unset -f docker
 assert_output_contains "deadbeefcafe0123456789" "$cid" "container_id resolves a name to its container ID"
 
-# Negative: real docker (or no docker at all) — a non-existent container
-# must yield empty output so callers can detect the missing container.
 if [ -n "$(container_id "nonexistent-container-xyz-12345")" ]; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: container_id should return empty for non-existent"
@@ -427,7 +410,6 @@ else
 fi
 rm -rf /tmp/test-build-docker-args-$$ 2>/dev/null || true
 
-# Test relative path resolution (e.g., "." should resolve to absolute path)
 mkdir -p /tmp/test-rel-path-$$
 cd /tmp/test-rel-path-$$
 MOUNT_DIR="." SSH_FLAG=""
@@ -454,7 +436,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test non-existent mount directory error
 MOUNT_DIR="/nonexistent/path/xyz-$$" SSH_FLAG=""
 result=$(build_docker_args "test-container" 2>&1) || true
 if echo "$result" | grep -q "does not exist"; then
@@ -468,12 +449,6 @@ else
 fi
 
 # --- Socket test helpers -------------------------------------------------
-# These tests need a real Unix socket file on disk (pia.sh checks '[ -S ]').
-# We create one with python3 (stdlib only, always present) and fall back to
-# socat. No external dependency is required.
-#
-# start_test_socket <path>  -> binds the socket, sets TEST_SOCKET_PID
-# stop_test_socket          -> kills the listener and removes the socket file
 
 TEST_SOCKET_PID=""
 
@@ -510,7 +485,6 @@ while time.time() < deadline:
         return 1
     fi
 
-    # Wait (max ~2s) until the socket file actually shows up.
     while [ "$waited" -lt 20 ]; do
         [ -S "$sock_path" ] && return 0
         sleep 0.1
@@ -529,7 +503,6 @@ stop_test_socket() {
 
 # --- SSH socket tests ---
 
-# Test SSH socket is included when SSH_AUTH_SOCK is set and socket exists
 SSH_SOCK="/tmp/test-ssh-sock-agent-$$"
 if start_test_socket "$SSH_SOCK"; then
     export SSH_AUTH_SOCK="$SSH_SOCK"
@@ -552,7 +525,6 @@ else
 fi
 unset SSH_AUTH_SOCK
 
-# Test SSH socket is omitted when SSH_AUTH_SOCK is not set
 MOUNT_DIR="" SSH_FLAG="yes"
 result=$(SSH_AUTH_SOCK="" build_docker_args "test-container" 2>/dev/null)
 if ! echo "$result" | grep -qF "ssh-agent.sock"; then
@@ -565,10 +537,7 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# --- Docker socket tests ('--docker-host' — the 'socket' mode — only; plain --docker is
-# dind and must NEVER mount a socket; see the docker-mode section) ---
 
-# Test Docker socket is NOT included without --docker flag
 MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE=""
 result=$(DOCKER_SOCKET="/nonexistent/docker.sock" build_docker_args "test-container" 2>/dev/null)
 if ! echo "$result" | grep -qF "docker.sock"; then
@@ -581,7 +550,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test Docker socket is included in socket mode when the socket exists
 DOCKER_SOCK="/tmp/test-docker-sock-$$"
 if start_test_socket "$DOCKER_SOCK"; then
     MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="socket"
@@ -602,7 +570,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# Test warning in socket mode when the socket does not exist
 MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="socket"
 result=$(DOCKER_SOCKET="/nonexistent/docker-$$-xyz.sock" build_docker_args "test-container" 2>&1)
 if echo "$result" | grep -qF "not found" && ! echo "$result" | grep -qF "docker-$$-xyz.sock:/var/run/docker.sock"; then
@@ -779,7 +746,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test name with dots (should pass through unchanged, prefix added)
 result=$(ensure_prefix "my.project")
 if [ "$result" = "pia-my.project" ]; then
     TOTAL=$((TOTAL + 1))
@@ -791,7 +757,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test very long name (should not truncate)
 long_name="a$(printf 'b%.0s' {1..100})"
 result=$(ensure_prefix "$long_name")
 if [ "$result" = "pia-$long_name" ]; then
@@ -804,7 +769,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Test name that already has partial prefix
 result=$(ensure_prefix "pia-partial")
 if [ "$result" = "pia-partial" ]; then
     TOTAL=$((TOTAL + 1))
@@ -857,8 +821,6 @@ echo ""
 echo -e "${YELLOW}=== SECTION 16: Prefix behavior in run command ===${NC}"
 
 capture_output run my-test-container 2>/dev/null || true
-# The run above really creates the container — remove it again so it does not
-# leak into later sections (and into the user's container list).
 docker rm -f pia-my-test-container > /dev/null 2>&1 || true
 if echo "$CAPTURED_OUTPUT" | grep -q "pia-my-test-container"; then
     TOTAL=$((TOTAL + 1))
@@ -876,12 +838,6 @@ fi
 echo ""
 echo -e "${YELLOW}=== SECTION 17: Container restart on second run ===${NC}"
 
-# Test: running with same name when container is stopped shows start message
-# We can't easily test the full flow (create + stop + run again) without
-# actually running docker, but we can verify the code path exists.
-# The key fix: cmd_run restarts a stopped container via attach_session,
-# which starts it detached with 'docker start' (not 'docker run -i') and
-# attaches pi with 'docker exec'.
 if grep -q 'docker start "$name"' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: stopped containers are restarted with 'docker start' (via attach_session)"
@@ -892,8 +848,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Only the current (idling-entrypoint) image is supported — there must be no
-# leftover 'docker start -i' fallback for legacy images.
 if grep -q 'docker start -i' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: legacy 'docker start -i' session path must be gone"
@@ -904,8 +858,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# Verify 'docker run -i' is NOT used for restart (that would try to create a new container)
-# The only 'docker run -i' should be for creating new containers (with full args)
 if grep -q 'docker run -i "$name"' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: should not use 'docker run -i' for restarting stopped containers"
@@ -916,9 +868,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# Verify auto-generated names include the pia- prefix
-# cmd_run calls generate_random_name() which already includes PREFIX, so verify
-# the code path exists and the function is called in cmd_run
 if grep -q 'generate_random_name' "$AGENTS" && grep -q 'ensure_prefix' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: cmd_run has both generate_random_name and ensure_prefix for name handling"
@@ -938,7 +887,6 @@ echo -e "${YELLOW}=== SECTION 17b: Project labels ===${NC}"
 eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
 
-# configuration constant
 if grep -q '^PROJECT_NAME="pia"' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: PROJECT_NAME is defined as 'pia'"
@@ -949,8 +897,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# compose must never be invoked (checked on code lines, comments excluded),
-# and no compose file may be referenced
 if grep -vE '^[[:space:]]*#' "$AGENTS" | grep -qE 'docker +compose +[a-z]'; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: pia.sh must not call compose: $(grep -nE 'docker +compose +[a-z]' "$AGENTS" | head -1)"
@@ -961,10 +907,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# The CLI must never build an image: both the agent image and the daemon
-# image come from build-docker.sh (the agent image is not pullable, so a
-# usable CLI already implies both were built). Checked on code lines, so the
-# 'build-docker.sh' remediation message is fine.
 if grep -vE '^[[:space:]]*#' "$AGENTS" | grep -qE 'docker +build'; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: pia.sh must not build images: $(grep -nE 'docker +build' "$AGENTS" | head -1)"
@@ -1049,7 +991,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# project views ignore containers without a config-hash, so it must be there
 if echo "$LABELS" | grep -q '^com.docker.compose.config-hash=.\+'; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: config-hash label is non-empty"
@@ -1060,7 +1001,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# one-off containers are hidden by project views — pia containers are not one-offs
 if echo "$LABELS" | grep -qxF "com.docker.compose.oneoff=False"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: oneoff label is set to False"
@@ -1071,7 +1011,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# nothing may point at a compose file or claim a compose version
 if echo "$LABELS" | grep -qE 'config_files|working_dir|\.version='; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: labels must not reference a compose file/version (got '$LABELS')"
@@ -1082,7 +1021,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# every label line is a plain key=value pair or the --label flag
 if echo "$LABELS" | grep -qvE -- '^--label$|^com\.docker\.compose\.[a-z_.-]+=[^ ]*$'; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: malformed label argument (got '$LABELS')"
@@ -1093,7 +1031,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# config_hash yields a non-empty value
 if [ -n "$(config_hash "pia-x")" ]; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: config_hash returns a value"
@@ -1149,9 +1086,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# 'pia rs' must pick the container that STOPPED last, not the newest-created
-# one — docker ps sorts by creation time, so the stop time has to come from
-# State.FinishedAt (docker inspect).
 if grep -q 'State.FinishedAt' "$AGENTS" && grep -q 'pia_last_stopped' "$AGENTS" \
    && ! grep -q 'pia_ps --filter "status=exited" | head -1' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
@@ -1163,7 +1097,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# the name-prefix filter is kept, so older unlabelled containers still show up
 if grep -q 'filter "name=^${PREFIX}"' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: pia_ps still matches the pia- name prefix"
@@ -1174,8 +1107,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# --- pia_ps against a stubbed daemon, with several dind siblings at once (one
-# sibling alone is a one-name list, which never tripped the -v problem)
 eval "$(grep -E '^(PREFIX|PROJECT_NAME)=' "$AGENTS")"
 eval "$(sed -n '/^pia_ps_all() /,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^pia_ps() /,/^}/p' "$AGENTS")"
@@ -1204,16 +1135,11 @@ assert_output_contains "pia-b " "$ps_names" "pia_ps lists agents found by projec
 assert_output_not_contains "pia-a-dind" "$ps_names" "pia_ps hides a dind sibling"
 assert_output_not_contains "pia-b-dind" "$ps_names" "pia_ps hides every dind sibling"
 
-# a dind list that names only whole containers must hide exactly those: a query
-# that answers every 'docker ps' with the same full row (as the sh/monitor/urls
-# shims do) must not hide the agent itself
 docker() { printf 'aaa111\tpia-a\tUp 1 minute\t2026-01-01 00:00:00 +0000 UTC\n'; }
 ps_out="$(pia_ps 2>&1)"
 unset -f docker
 assert_output_contains "pia-a" "$ps_out" "pia_ps skips only whole names, not tokens of a row"
 
-# with no dind siblings at all the exclusion list is empty and must not swallow
-# the agents (awk 'split' of an empty string yields no fields)
 docker() {
     case "$*" in
         *pia-role=dind*) : ;;
@@ -1230,15 +1156,8 @@ assert_output_contains "pia-a" "$ps_out" "pia_ps lists agents when no dind sibli
 echo ""
 echo -e "${YELLOW}=== SECTION 18: monitor chart helpers ===${NC}"
 
-# The whole chart block: constants, glyph set, renderers and the sample parser.
-# Everything in it is pure — no docker, no files — so it can be sourced and
-# driven with fake samples.
-eval "$(sed -n '/^CHART_HISTORY=/,/^# Name of the only running/p' "$AGENTS" | sed '$d')"
+eval "$(sed -n '/^CHART_HISTORY=/,/^sole_running_container()/p' "$AGENTS" | sed '$d')"
 
-# Glyphs are forced rather than detected: 'locale charmap' answers UTF-8 only on
-# a system that has the locale installed, and these assertions are about the
-# maths and the layout, not about the host's fonts. Letters keep every expected
-# value ASCII, so a failure message stays readable anywhere.
 chart_init
 CHART_GLYPHS=(a b c d e f g h)
 CHART_EMPTY='.'
@@ -1247,10 +1166,6 @@ CHART_MID='-'
 CHART_DOWN='v'
 CHART_UP='^'
 
-# dest_hits LIST_NAME COUNTS_NAME KEY — the hits recorded for KEY in a parallel
-# (list, counts) pair, or 0. Destinations are held in indexed arrays rather than
-# associative ones (bash 3.2 has no 'declare -A'), so a lookup goes through
-# chart_index exactly as the monitor does it.
 dest_hits() {
     chart_index "$1" "$3"
     [ "$CHART_IDX" -ge 0 ] || { printf '0'; return 0; }
@@ -1343,7 +1258,6 @@ assert_helper "1" "${CHART_SAMPLES}" "monitor_ingest counts the sample"
 assert_helper "8" "$CHART_CORES" "monitor_ingest parses the cores field"
 assert_helper "2147483648" "$CHART_MEM_MAX" "monitor_ingest parses the memory limit"
 
-# A second cycle: the per-cycle counters reset, the lifetime totals do not.
 monitor_ingest '14:03:15  TLS   api.github.com (20.205.243.168)   x2
 -- cpu 1.0% of 8 core(s)  mem 1.0MiB/unlimited  pids 3  net -0B +0B  [3s]
 #stats cpu=1.0 cores=8 mem=1048576 mem_max=max pids=3 rx=0 tx=0 secs=3'
@@ -1353,8 +1267,6 @@ assert_helper "2" "$(dest_hits DEST_LIST DEST_LAST "TLS   api.github.com (20.205
 assert_helper "2" "${#DEST_LIST[@]}" "DEST_LIST records each destination once, in order"
 assert_helper "max" "$CHART_MEM_MAX" "'mem_max=max' (no limit) is read as 'max'"
 
-# An image from before charts exists answers a normal cycle: no '#stats' line.
-# monitor_ingest says so, and cmd_monitor falls back to the line view.
 DEST_LIST=(); DEST_TOTAL=(); DEST_LAST=(); DEST_CUR=(); DEST_CUR_N=()
 if monitor_ingest '14:03:20  TLS   example.org (1.2.3.4)
 -- cpu 1.0% of 8 core(s)  mem 1.0MiB/unlimited  pids 3  net -0B +0B  [3s]'; then
@@ -1367,8 +1279,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# A stray warning inside the output is neither a flow line nor a sample, and must
-# not be counted as a destination.
 DEST_LIST=(); DEST_TOTAL=(); DEST_LAST=(); DEST_CUR=(); DEST_CUR_N=(); CHART_SAMPLES=0
 monitor_ingest 'cannot open device
 -- cpu 0.0% of 8 core(s)  mem 1B/unlimited  pids 1  net -0B +0B  [3s]
@@ -1376,10 +1286,6 @@ monitor_ingest 'cannot open device
 assert_helper "0" "${#DEST_LIST[@]}" "monitor_ingest ignores a line that is not a flow record"
 assert_helper "1" "${CHART_SAMPLES}" "... but still counts the sample it came with"
 
-# The counter is separated from the destination by its own run of spaces, so
-# stripping it must not leave trailing blanks behind: '…(1.2.3.4) ' and
-# '…(1.2.3.4)' would otherwise be two different keys, and a destination that is
-# polled in one cycle and hit once in the next would split into two rows.
 DEST_LIST=(); DEST_TOTAL=(); DEST_LAST=(); DEST_CUR=(); DEST_CUR_N=(); CHART_SAMPLES=0
 monitor_ingest '14:03:11  TLS   example.org (1.2.3.4)   x5
 14:03:12  TLS   example.org (1.2.3.4)
@@ -1417,9 +1323,6 @@ assert_helper "" "$(monitor_uptime not-a-number)" "monitor_uptime ignores a time
 CPU_SERIES=(); MEM_SERIES=(); RX_SERIES=(); TX_SERIES=(); PIDS_SERIES=()
 DEST_LIST=(); DEST_TOTAL=(); DEST_LAST=(); DEST_CUR=(); DEST_CUR_N=(); CHART_SAMPLES=0
 CHART_STARTED_EPOCH=$(( $(date +%s) - 61 ))
-# Deterministic frame size: on a real terminal 'tput' would report whatever
-# width the suite happens to run in, and header assertions (which show every
-# field) would depend on the machine. 100 columns shows everything.
 chart_term_size() { CHART_COLS="${FRAME_COLS:-100}"; CHART_LINES=24; }
 FRAME_COLS=100
 monitor_ingest "$MON_CYCLE"
@@ -1436,15 +1339,11 @@ tok_line="$(printf '%s' "$frame_out" | grep -n '^ tok ' | head -1 | cut -d: -f1)
 assert_helper "yes" "$([ "${tok_line:-0}" -eq "$(( ${net_line:-0} + 1 ))" ] && echo yes)" "the tok row sits directly under the net line"
 assert_helper "8192" "$CHART_TOK_IN" "monitor_ingest parses the cumulative token fields"
 assert_helper "253952" "$CHART_TOK_CACHE" "... including the cached-input split"
-# a stale image (helper from before the split) sends tok_in but no tok_cache:
-# the row must fall back to the old combined form, not claim zero cache reads
 unset CHART_TOK_CACHE
 monitor_ingest "$(printf '%s\n' "$MON_CYCLE" | grep '^#stats' | sed 's/ tok_cache=[0-9]*//')"
 assert_helper "" "${CHART_TOK_CACHE-}" "a pre-split stats line leaves tok_cache unset"
 assert_output_contains "tok 8.2k/21.5k" "$(monitor_dashboard pia-testframe 1)" \
     "a pre-split image renders the old combined token form rather than lying about zero cache"
-# restore the split token state (assigning, not re-ingesting — a second
-# MON_CYCLE ingest would double the destination counts the tests below assert)
 CHART_TOK_IN=8192; CHART_TOK_CACHE=253952; CHART_TOK_OUT=21504; CHART_TOK_COST=0.42
 assert_output_not_contains "peak 300.0MiB" "$frame_out" "the mem row no longer trails its peak"
 assert_output_not_contains "sample" "$frame_out" "the sample counter is bookkeeping, not frame content"
@@ -1456,26 +1355,15 @@ assert_output_contains "api.github.com" "$frame_out" "the frame lists the busies
 assert_output_contains "targets: 2" "$frame_out" "the frame counts the destinations"
 assert_output_contains "Ctrl-C" "$frame_out" "the frame reminds how to stop"
 
-# No row of the frame may reach the terminal's last column: a wrapped row plus
-# the explicit '\n' scrolls one line per frame, so every following frame draws
-# onto a screen shifted by one — the 'two net rows / ghosted iew / mixed
-# counters' smear a wide terminal produced. Rows are built with '%-*s', which
-# pads to the column width even for the multi-byte glyphs (a terminal counts
-# columns too), so this measures what the terminal will see.
 clean_frame="${frame_out#$'\e[H\e[2J'}"
 clean_frame="${clean_frame%$'\e[K'}"
 max_row=0
 while IFS= read -r frline; do
-    # ${#s} counts CHARACTERS — the same metric 'printf %-Ns' pads to and the
-    # terminal counts, so a row passing here cannot wrap.
     [ "${#frline}" -gt "$max_row" ] && max_row="${#frline}"
 done <<< "$clean_frame"
 assert_helper "yes" "$([ "$max_row" -le "$(( FRAME_COLS - 1 ))" ] && echo yes || echo "no (widest row: ${max_row} of ${FRAME_COLS})")" \
     "no frame row reaches the last column — nothing wraps, so the frame cannot drift on the screen"
 
-# 80-column regression: an earlier header gave the tail only 40 columns and
-# the token summary — the number the user asked for — died as 't~'. The
-# token figure must survive an 80-column frame.
 FRAME_COLS=80
 narrow_out="$(monitor_dashboard pia-testframe 1)"
 assert_output_contains "tok in 262.1k" "$narrow_out" "the token summary survives an 80-column frame (was truncated to 't~')"
@@ -1490,9 +1378,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# The pane accumulates per destination: another cycle to the same URL adds its
-# hits to the SAME row (14 + 2 = 16) instead of resetting or starting a second
-# line — the whole point of counting per URL across samples.
 monitor_ingest '14:03:15  TLS   api.github.com (20.205.243.168)   x2
 -- cpu 1.0% of 8 core(s)  mem 1.0MiB/unlimited  pids 3  net -0B +0B  [1s]
 #stats cpu=1.0 cores=8 mem=1048576 mem_max=max pids=3 rx=0 tx=0 secs=1'
@@ -1500,9 +1385,6 @@ accum_out="$(monitor_dashboard pia-testframe 1)"
 assert_output_contains "x16   TLS   api.github.com" "$accum_out" "destination hits accumulate per URL across cycles (14 + 2 = 16)"
 assert_helper "1" "$(printf '%s' "$accum_out" | grep -c 'api.github.com')" "... into ONE row per destination, not a new row per cycle"
 
-# Recency leads: the pane is ordered by the LAST sample a destination appeared
-# in, so the URL called now sits above one the container stopped talking to —
-# even when the dormant one has a hundred times the lifetime hits.
 CPU_SERIES=(); MEM_SERIES=(); RX_SERIES=(); TX_SERIES=()
 DEST_LIST=(); DEST_TOTAL=(); DEST_LAST=(); DEST_CUR=(); DEST_CUR_N=(); CHART_SAMPLES=0
 monitor_ingest '10:00:01  TLS   big.example (9.9.9.9)   x100
@@ -1519,8 +1401,6 @@ assert_helper "yes" "$([ "${small_line:-9999}" -lt "${big_line:-9999}" ] && echo
     "the most recently called destination is listed above the dormant one, despite fewer hits"
 assert_output_contains "x100  TLS   big.example" "$recency_out" "... while the dormant destination keeps its accumulated count"
 
-# No limit: there is no percentage to gauge, so the row says 'unlimited' (the
-# same call line mode makes) rather than a meaningless bar.
 CPU_SERIES=(); MEM_SERIES=(); RX_SERIES=(); TX_SERIES=(); PIDS_SERIES=()
 DEST_LIST=(); DEST_TOTAL=(); DEST_LAST=(); DEST_CUR=(); DEST_CUR_N=()
 monitor_ingest '14:03:20  TLS   example.org (1.2.3.4)
@@ -1529,7 +1409,6 @@ monitor_ingest '14:03:20  TLS   example.org (1.2.3.4)
 unlimited_out="$(monitor_dashboard pia-testframe 3)"
 assert_output_contains "unlimited" "$unlimited_out" "the memory row says 'unlimited' when there is no limit"
 
-# An empty monitor (no samples yet, nothing requested) still draws a frame.
 CPU_SERIES=(); MEM_SERIES=(); RX_SERIES=(); TX_SERIES=(); PIDS_SERIES=()
 DEST_LIST=(); DEST_TOTAL=(); DEST_LAST=(); DEST_CUR=(); DEST_CUR_N=(); CHART_SAMPLES=0
 empty_out="$(monitor_dashboard pia-testframe 3)"
@@ -1557,8 +1436,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# The in-container helper has to be the one that offers the machine-readable
-# sample; the host only draws what it gets.
 HELPER="$SCRIPT_DIR/../docker/pia/monitor-inside.sh"
 if [ -f "$HELPER" ] && grep -q "printf '#stats cpu=" "$HELPER"; then
     TOTAL=$((TOTAL + 1))
@@ -1582,15 +1459,10 @@ fi
 
 # --- mem_bytes: page cache is not 'in use' ----------------------------------
 
-# The '12 GiB' lies bug: memory.current counts the PAGE CACHE charged to the
-# cgroup, so an agent that just streamed a lot of traffic left ~11 GiB of
-# reclaimable cache behind and the monitor called it 12 GiB 'used' while the
-# processes held ~1 GiB. The helper now subtracts the reclaimable part
-# (inactive_file / v1 total_inactive_file) exactly like 'docker stats'.
 eval "$(sed -n '/^mem_bytes()/,/^}/p' "$HELPER")"
 FAKE_CG="$(mktemp -d)"
-printf '12884901888' > "$FAKE_CG/memory.current"              # 12.0 GiB charged
-printf '21474836480' > "$FAKE_CG/memory.max"                  # 20.0 GiB limit
+printf '12884901888' > "$FAKE_CG/memory.current"
+printf '21474836480' > "$FAKE_CG/memory.max"
 printf 'anon 1288489984\nfile 11596411904\ninactive_file 11596411904\n' > "$FAKE_CG/memory.stat"
 CG="$FAKE_CG"
 assert_helper "1288489984 21474836480" "$(mem_bytes)" \
@@ -1609,11 +1481,6 @@ CG="/sys/fs/cgroup"
 
 # --- tok_usage: the agent's own token accounting ----------------------------
 
-# pi writes every assistant message's usage into its session JSONLs; tok_usage
-# sums EVERY session the container stores, not just the running one. 'in'
-# includes cache reads (the big number is normal), and a half-written last
-# line — a session captured WHILE the agent runs — must cost that file's
-# tail, never the whole ledger.
 eval "$(sed -n '/^tok_usage()/,/^}/p' "$HELPER")"
 FAKE_SESS="$(mktemp -d)"; mkdir -p "$FAKE_SESS/--x--" "$FAKE_SESS/--y--"
 printf '%s\n' \
@@ -1630,8 +1497,6 @@ assert_helper "350 950 110 0.04" "$(PIA_PI_SESSIONS="$FAKE_SESS" tok_usage)" \
     "tok_usage accumulates across ALL sessions the container stores, not just the running one"
 rm -rf "$FAKE_SESS"
 
-# The chart must never be the only way to see a sample: the line view stays
-# reachable, and a non-terminal stays on it.
 if grep -q -- '--no-chart' "$AGENTS" && grep -q '\[ -t 1 \]' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: --no-chart exists and the chart is chosen by 'is stdout a terminal'"
@@ -1642,10 +1507,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# 'pia' runs on macOS' /bin/bash, which is still 3.2 — and 'declare -A' is a bash 4
-# feature, so a top-level one aborts the entire CLI at load time (it did: 'pia run'
-# died with "declare: -A: invalid option" before the monitor was anywhere near
-# involved). The chart state therefore uses parallel indexed arrays.
 if grep -Eq '(declare|local|typeset) -A ' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: pia.sh must stay bash 3.2 compatible — no associative arrays (see 'chart_index')"
@@ -1656,7 +1517,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# ... and the same for the other 4.x-only constructs that are easy to reach for.
 if grep -Eq 'mapfile|readarray|declare -n|local -n |\$\{[A-Za-z_]+(\^\^|,,)\}|EPOCHSECONDS' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: pia.sh uses a bash 4+ construct that macOS' /bin/bash will not parse"
@@ -1682,9 +1542,6 @@ eval "$(sed -n '/^warn_ssh_forward/,/^}/p' "$AGENTS")"
 
 # --- run_bounded ---
 
-# A command that overruns its bound must not hang the CLI: 'ssh-add -l' against
-# a socket that listens but never accepts returns NEVER (measured), so an
-# unbounded probe would wedge 'pia run' on a wedged agent.
 start=$(date +%s)
 run_bounded 1 sleep 20 >/dev/null 2>&1
 rc=$?
@@ -1713,8 +1570,6 @@ fi
 
 # --- ssh_agent_alive: the knock, not the door ---
 
-# A socket FILE can outlive the agent that made it; the only check that means
-# anything is whether something answers.
 ssh_probe_dead() {
     local desc="$1" sock="$2"
     TOTAL=$((TOTAL + 1))
@@ -1751,8 +1606,6 @@ if command -v ssh-agent > /dev/null 2>&1; then
         FAIL=$((FAIL + 1))
     fi
 
-    # The probe must be bounded: a listener that never accepts makes ssh-add
-    # block forever, which is the wedged-agent case, not a live agent.
     if command -v python3 > /dev/null 2>&1; then
         SSH_WEDGE_SOCK="/tmp/pia-test-wedge-$$"
         rm -f "$SSH_WEDGE_SOCK"
@@ -1781,8 +1634,6 @@ s.bind(sys.argv[1]); s.listen(1); time.sleep(120)
         rm -f "$SSH_WEDGE_SOCK"
     fi
 
-    # The socket argument is authoritative: SSH_AUTH_SOCK may well be the stale
-    # socket being probed, so a good path must win over a bad environment.
     TOTAL=$((TOTAL + 1))
     if SSH_AUTH_SOCK="/tmp/pia-stale-env-$$" ssh_agent_alive "$SSH_TEST_AGENT_SOCK"; then
         echo -e "  ${GREEN}PASS${NC}: ssh_agent_alive probes the given socket, not SSH_AUTH_SOCK"
@@ -1821,13 +1672,10 @@ fi
 # --- ssh_forward_alive (stubbed docker + container_is_running) ---
 
 container_is_running() { return 0; }
-# 'timeout' would exec the docker BINARY, hiding the stub — shadow it too.
 timeout() { shift; "$@"; }
 gtimeout() { shift; "$@"; }
 
 docker() {
-    # 'docker exec' passes ssh-add's own exit status through — the probe has to
-    # read that status, not just the text.
     case "$*" in
         *pia-no-sshadd*) echo "sh: ssh-add: not found"; echo pia-no-ssh-add; return 0 ;;
         *pia-empty-agent*) echo "The agent has no identities."; return 1 ;;
@@ -1879,8 +1727,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 unset -f docker timeout gtimeout
-# The test shell shares one namespace across modules: put back the real
-# container_is_running that earlier sections extracted, so later modules keep it.
 unset -f container_is_running
 eval "$(sed -n '/^container_is_running/,/^}/p' "$AGENTS")"
 
@@ -1888,9 +1734,6 @@ eval "$(sed -n '/^container_is_running/,/^}/p' "$AGENTS")"
 
 stub_ssh_case() {
     local stub_src="$1" src_alive="$2" running="$3" forward_alive="$4" env_alive="$5"
-    # NB: the stub's variable must not collide with ssh_needs_rebind's own
-    # 'local src' — bash scoping is dynamic, so the stub would otherwise read
-    # the callee's empty variable instead of the fixture's path.
     container_ssh_mount() { printf '%s\n' "$stub_src"; }
     ssh_agent_alive() {
         case "$1" in
@@ -1970,8 +1813,6 @@ if command -v ssh-agent > /dev/null 2>&1; then
     rm -f "$SSH_ARG_SOCK"
 fi
 
-# A socket file with nothing behind it is still mounted (so a later 'restart'
-# re-bind and the flag diff keep working) — but it must not pass as available.
 SSH_DEAD_SOCK="/tmp/pia-test-deadsock-$$"
 SSH_DEAD_PID=""
 if command -v python3 > /dev/null 2>&1; then

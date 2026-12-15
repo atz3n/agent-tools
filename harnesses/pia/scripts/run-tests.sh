@@ -1,14 +1,5 @@
 #!/bin/bash
 
-# Main test runner for pia.sh
-# Sources individual test modules and runs them in order, then runs the
-# provider-extension unit tests (node --test) next to their source.
-#
-# Usage:
-#   ./run-tests.sh                    # Run all tests (CLI suite + extension unit tests)
-#   ./run-tests.sh run stop           # Run only run and stop tests
-#   ./run-tests.sh clean resume       # Run only clean and resume tests
-#   ./run-tests.sh extensions         # Run only the extension unit tests
 
 PASS=0
 FAIL=0
@@ -17,7 +8,7 @@ TOTAL=0
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 AGENTS="$SCRIPT_DIR/pia.sh"
@@ -82,9 +73,6 @@ assert_stderr_contains() {
     fi
 }
 
-# Helper: run script and capture both output and exit code
-# Redirects stdin from /dev/null so docker run -it fails immediately
-# instead of hanging waiting for a TTY. Also uses timeout as a safety net.
 CAPTURE_TIMEOUT=3
 capture_output() {
     local tmpout
@@ -98,23 +86,17 @@ capture_output() {
     fi
 }
 
-# Helper: extract just the name field from extract_name_and_options output
-# Output format is: NAME|HELP_REQUESTED|INVALID_OPTION|MOUNT_DIR|SSH_FLAG
 extract_name_only() {
     echo "$1" | cut -d'|' -f1
 }
 
 # ─── Command filter ──────────────────────────────────────────────────
-# Usage: ./run-tests.sh [command1 [command2 ...]]
-# No arguments = run all tests. Arguments filter to only those commands.
 
 FILTERED_COMMANDS=()
 for arg in "$@"; do
     FILTERED_COMMANDS+=("$arg")
 done
 
-# Returns 0 (true) if a section should run based on the command filter.
-# $1 = command name this section tests (or "general" for non-command-specific tests)
 should_run_section() {
     local section_cmd="$1"
 
@@ -122,7 +104,6 @@ should_run_section() {
         return 0
     fi
 
-    # CLI-parsing sections are not Docker commands; they always run
     if [ "$section_cmd" = "general" ]; then
         return 0
     fi
@@ -138,11 +119,6 @@ should_run_section() {
 
 # ─── Cleanup ─────────────────────────────────────────────────────────
 
-# Registry of container names created by tests. Every test that creates (or
-# tries to create) a container registers its name here BEFORE the call, so
-# cleanup knows exactly which containers are test containers — no name-
-# pattern guessing required. Names are registered even if the creation later
-# fails or times out: a registered-but-missing container is a no-op to rm.
 TEST_CONTAINERS_FILE="/tmp/pia-test-containers-$$"
 : > "$TEST_CONTAINERS_FILE"
 
@@ -153,13 +129,6 @@ register_test_container() {
     done
 }
 
-# Safety net: remove test containers left behind by failed, timed-out, or
-# interrupted tests. Sections clean up inline as they go; this trap runs on
-# exit (including Ctrl-C and early failures) so no test container ever
-# survives a run. The registry file is authoritative; the name-pattern sweep
-# remains only as a last-resort net for containers whose registration was
-# missed. Only test name patterns are matched — real containers
-# (pia-<name>, pia-keep-<name>) are never touched.
 cleanup_test_containers() {
     local names
     names=$(cat "$TEST_CONTAINERS_FILE" 2>/dev/null | sort -u || true)
@@ -174,7 +143,6 @@ $(docker ps -a --format '{{.Names}}' 2>/dev/null \
         echo "$names" | sed 's/^/  /'
         echo "$names" | xargs -r docker rm -f > /dev/null 2>&1 || true
     fi
-    # Temp files created by tests (modules are sourced, so $$ matches the same shell)
     rm -rf "/tmp/pia-test-sshsock-$$" "/tmp/test-build-docker-args-$$" \
            "/tmp/pia-test-monshim-$$" "/tmp/pia-test-monlive-$$" \
            "/tmp/pia-test-urlshim-$$" "/tmp/pia-test-sessiontrap-$$" \
@@ -184,10 +152,6 @@ trap cleanup_test_containers EXIT
 
 # ─── Extension unit tests (node --test) ────────────────────────────
 
-# The pi provider extension's unit tests live next to the source in
-# extensions/__test__/. They need node (>= 23.6, type stripping) and pi
-# installed globally, but no Docker and no servers — fast, so they run
-# first. Section name for the filter: "extensions".
 
 if should_run_section "extensions"; then
     echo ""
@@ -197,8 +161,6 @@ if should_run_section "extensions"; then
     UNIT_FILES=("$UNIT_DIR"/*.mjs)
     shopt -u nullglob
     if ! command -v node > /dev/null 2>&1; then
-        # Loud failure, not a silent skip: "run all tests" must not go green
-        # when a whole layer could not run.
         echo -e "  ${RED}FAIL${NC}: node not found — extension unit tests could not run"
         TOTAL=$((TOTAL + 1)); FAIL=$((FAIL + 1))
     elif [ ${#UNIT_FILES[@]} -eq 0 ]; then
@@ -206,18 +168,15 @@ if should_run_section "extensions"; then
     else
         UNIT_OUTPUT=$(node --test "${UNIT_FILES[@]}" 2>&1)
         UNIT_CODE=$?
-        # Per-test result lines + the tally, in the suite's own format.
         echo "$UNIT_OUTPUT" | grep -E '^(✔|✖|ℹ (tests|pass|fail) )' || true
         UNIT_PASS=$(echo "$UNIT_OUTPUT" | sed -n 's/^ℹ pass \([0-9]*\).*/\1/p' | tail -1)
         UNIT_FAIL=$(echo "$UNIT_OUTPUT" | sed -n 's/^ℹ fail \([0-9]*\).*/\1/p' | tail -1)
         if [ -z "$UNIT_PASS" ] || [ -z "$UNIT_FAIL" ]; then
-            # Unexpected node output shape — trust the exit code.
             if [ "$UNIT_CODE" -eq 0 ]; then UNIT_PASS=1; UNIT_FAIL=0; else UNIT_PASS=0; UNIT_FAIL=1; fi
         fi
         PASS=$((PASS + UNIT_PASS))
         FAIL=$((FAIL + UNIT_FAIL))
         TOTAL=$((TOTAL + UNIT_PASS + UNIT_FAIL))
-        # On failure, show the details (assertion diffs) for triage.
         if [ "$UNIT_FAIL" -gt 0 ]; then
             echo ""
             echo "$UNIT_OUTPUT" | sed -n '/failing tests:/,$p' | head -80
@@ -227,11 +186,7 @@ fi
 
 # ─── Source test modules ─────────────────────────────────────────────
 
-# Each module prints its own section header and runs assertions.
-# They all share the helpers above (PASS/FAIL/TOTAL are global).
 
-# Source test modules (not bash) so they share the same shell context
-# (helpers, PASS/FAIL/TOTAL counters, SCRIPT_DIR, AGENTS)
 source "$SCRIPT_DIR/tests/test-commands.sh"
 source "$SCRIPT_DIR/tests/test-functions.sh"
 source "$SCRIPT_DIR/tests/test-env.sh"

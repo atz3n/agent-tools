@@ -1,18 +1,5 @@
-// Persistent background script: keeps a long-poll loop against the local
-// thunderbird-proxy, executes dispatched commands, and reports results.
-// The proxy is the only thing this add-on talks to; if it is down we back
-// off exponentially and keep retrying. Every proxy response must carry a
-// valid X-Proxy-Proof signature (see proxyauth.js) before we act on it.
-/* global browser, randomNonce, proofValid */
-
 const DEFAULTS = { proxyUrl: "http://127.0.0.1:8090", token: "", responseSecret: "", commandTimeoutSec: 60 };
 
-// A Thunderbird API call can hang forever (e.g. a rename onto a conflicting
-// name parks on a prompt) — report the command as failed instead of letting
-// one wedged call silence the whole bridge. The ceiling must stay below the
-// proxy's per-command timeout: the add-on has to report the failure before
-// the proxy drops the agent's request, or the result lands on a cleared
-// bridge. Raising the ceiling means raising the proxy timeout with it.
 const TIMEOUT_LIMITS = { min: 5, max: 60, fallback: 60 };
 
 function commandDeadlineMs() {
@@ -44,9 +31,6 @@ async function loadSettings() {
   settings = { ...DEFAULTS, ...(await browser.storage.local.get(DEFAULTS)) };
 }
 
-// Signed request to the proxy. Resolves to { res, json } once the response
-// signature has been verified; throws on an unverifiable response, which
-// the poll loop treats exactly like a disconnect.
 async function api(path, options = {}) {
   const nonce = randomNonce();
   const res = await fetch(settings.proxyUrl + path, {
@@ -74,9 +58,6 @@ function setBadge(connected) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Backoff sleep in short ticks so a settings change wakes it early — saving
-// a corrected URL/token on the options page retries immediately instead of
-// waiting out the remaining backoff.
 async function sleepBackoff(ms) {
   for (let waited = 0; waited < ms; waited += 500) {
     if (restartRequested) return;
@@ -89,7 +70,6 @@ async function register() {
   try {
     info.thunderbird = (await browser.runtime.getBrowserInfo()).version;
   } catch {
-    // getBrowserInfo may be unavailable — registration still succeeds.
   }
   const { res } = await api("/addon/hello", { method: "POST", body: JSON.stringify(info) });
   if (!res.ok) throw new Error(`hello failed: ${res.status}`);
@@ -133,9 +113,6 @@ async function pollLoop() {
 }
 
 browser.storage.onChanged.addListener(() => {
-  // A saved URL/token/secret re-registers through hello at the next poll
-  // boundary instead of quietly polling a proxy that never saw a hello — a URL
-  // change alone never errors, so nothing else would notice it.
   restartRequested = true;
   backoffMs = 1000;
 });

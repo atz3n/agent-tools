@@ -67,8 +67,6 @@ fi
 
 # --- Global flag stripping: verify commands still work after --debug is stripped ---
 
-# The 'run' tests below create real containers with these exact names —
-# register them for cleanup.
 register_test_container pia-test-debug-1 pia-test-debug-2 pia-test-debug-3 \
     pia-test-debug-8 pia-test-debug-9
 
@@ -171,7 +169,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# 'ls' takes no container name
 capture_output --debug ls 2>/dev/null || true
 if echo "$CAPTURED_OUTPUT" | grep -q "Pi Agent Containers:"; then
     TOTAL=$((TOTAL + 1))
@@ -281,7 +278,6 @@ fi
 echo ""
 echo -e "${YELLOW}=== SECTION 21: DEBUG_FLAG preserved through cmd_run and cmd_restart ===${NC}"
 
-# Verify cmd_run uses ${DEBUG_FLAG:-...} pattern to preserve global value
 if grep -q 'DEBUG_FLAG="${DEBUG_FLAG:-' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: cmd_run preserves global DEBUG_FLAG with ${DEBUG_FLAG:-...} pattern"
@@ -292,7 +288,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify cmd_restart uses ${DEBUG_FLAG:-...} pattern to preserve global value
 if awk '/^cmd_restart/,/^}/' "$AGENTS" | grep -q 'DEBUG_FLAG="${DEBUG_FLAG:-'; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: cmd_restart preserves global DEBUG_FLAG with ${DEBUG_FLAG:-...} pattern"
@@ -303,7 +298,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify stop/rm/exec do NOT have their own debug_flag local variable
 if ! awk '/^cmd_stop/,/^}/' "$AGENTS" | grep -q 'local debug_flag'; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: cmd_stop does not have its own debug_flag (uses global)"
@@ -364,7 +358,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify the MAIN section strips global flags before dispatching
 if grep -q 'CLEAN_ARGS=' "$AGENTS"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: MAIN section strips global flags via CLEAN_ARGS"

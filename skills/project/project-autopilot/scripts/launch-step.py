@@ -37,7 +37,7 @@ def supervise(log: str, rc: str, prompt_file: str, extra: list) -> None:
             )
             code = p.returncode
         except OSError:
-            code = 127  # pi not on PATH — record it, don't leave a vanished process
+            code = 127
     with open(rc, "w") as f:
         print(code, file=f)
 
@@ -45,7 +45,6 @@ def supervise(log: str, rc: str, prompt_file: str, extra: list) -> None:
 def main() -> int:
     args = sys.argv[1:]
 
-    # Internal detached mode: launch-step.py --supervise <log> <rc> <prompt-file> -- [pi flags...]
     if args and args[0] == "--supervise":
         log, rc, prompt_file = args[1:4]
         extra = args[5:] if args[4] == "--" else []

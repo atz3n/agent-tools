@@ -1,6 +1,5 @@
 #!/bin/bash
 
-# Pauses the odoo-proxy container (stops without removing)
 
 ###################################################################################################
 # CONFIGURATION

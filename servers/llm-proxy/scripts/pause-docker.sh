@@ -1,6 +1,5 @@
 #!/bin/bash
 
-# Pauses the llm-proxy container (stops without removing)
 
 ###################################################################################################
 # CONFIGURATION

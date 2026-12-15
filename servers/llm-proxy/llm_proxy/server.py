@@ -85,9 +85,6 @@ def _usage_suffix(data: bytes) -> str:
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
     """Forward allowed inference requests to the routed provider; reject the rest."""
 
-    # HTTP/1.0 (the default): after a streamed response with no Content-Length
-    # or Transfer-Encoding, closing the connection is what signals end-of-body.
-    # ThreadingHTTPServer keeps concurrent sessions independent.
 
     def _reject(self, status: int, message: str, method: str, detail: str = "") -> None:
         logger.info(f"{method} {self.path} {status} from {self.client_address[0]}{detail}")
@@ -102,7 +99,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         try:
             content_length = int(self.headers.get("Content-Length", 0))
         except ValueError:
-            content_length = -1  # malformed or negative — both rejected below
+            content_length = -1
         if content_length < 0:
             self._reject(400, "invalid Content-Length header", method)
             return
@@ -118,7 +115,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self._reject(404, "route not configured", method)
             return
 
-        # Optional shared-secret gate so other host processes can't ride the proxy.
         if config.LLM_PROXY_TOKEN:
             if not hmac.compare_digest(self.headers.get("authorization", ""), f"Bearer {config.LLM_PROXY_TOKEN}"):
                 self._reject(401, "unauthorized", method)
@@ -132,12 +128,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
         model: str | None = None
         if method == "POST" and (clean_path.endswith("/chat/completions") or clean_path.endswith("/messages")):
-            # Both completion dialects carry a "model" field — the allowlist
-            # polices both, otherwise /v1/messages would be a silent bypass.
             model = extract_model(body)
             if config.ALLOWED_MODELS and model is None:
-                # Strict gate: with an allowlist configured, a body without a
-                # parsable model must not slip past the check.
                 self._reject(400, "model field required when ALLOWED_MODELS is set", method)
                 return
             if not is_model_allowed(model):
@@ -205,25 +197,14 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 detail += f" model={model}"
             logger.info(detail)
         except (BrokenPipeError, ConnectionResetError) as exc:
-            # Either side can reset the socket, and http.client reports an
-            # upstream that closes without answering as RemoteDisconnected —
-            # which *is* a ConnectionResetError. Before the upstream answers,
-            # that reset is the upstream's, and the caller is still owed the
-            # 502 (one log line, from _reject).
             if not upstream_answered:
                 try:
                     self._reject(502, "upstream request failed", method, detail=f" ({exc})")
                 except OSError:
                     pass
                 return
-            # Headers already went out, so there is nothing left to send: a
-            # client that hung up mid-stream is normal when a session is
-            # interrupted.
             logger.info(f"{method} {self.path} client-abort from {self.client_address[0]}")
         except (http.client.HTTPException, socket.timeout, TimeoutError, OSError) as exc:
-            # One log line per request: before the headers go out, _reject's
-            # own line carries the failure (with the exception as detail);
-            # after them, _reject cannot run, so log the 502 line here.
             if headers_sent:
                 logger.info(f"{method} {self.path} 502 from {self.client_address[0]} ({exc})")
             else:
@@ -247,8 +228,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         self._proxy("GET")
 
     def do_HEAD(self) -> None:
-        # Enters _proxy so HEAD gets the same 404/405 + flat error + log
-        # line as any other method instead of BaseHTTP's 501.
         self._proxy("HEAD")
 
     def do_POST(self) -> None:
@@ -272,11 +251,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 # Main
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     config.validate_config()
 
     server = http.server.ThreadingHTTPServer((BIND_HOST, PORT), ProxyHandler)
-    server.daemon_threads = True  # in-flight streams must not block shutdown
+    server.daemon_threads = True
     logger.info("LLM proxy listening on %s:%d", BIND_HOST, PORT)
     for route_name, route in ROUTES.items():
         state = "enabled" if route_enabled(route_name) else "DISABLED (missing credentials)"

@@ -1,7 +1,5 @@
 #!/bin/bash
 
-# Removes build artifacts (__pycache__, .ruff_cache, .mypy_cache, .coverage,
-# htmlcov, dist, etc.) from a project.
 
 ###################################################################################################
 # CONFIGURATION

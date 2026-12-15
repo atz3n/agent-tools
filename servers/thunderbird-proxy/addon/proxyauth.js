@@ -1,9 +1,3 @@
-// Shared by the background loop and the options page. Verifying the proxy's
-// signature before executing any command means an impostor listening on the
-// proxy's port cannot forge work for us. Scheme:
-// specs/thunderbird/thunderbird-api.md.
-/* global crypto */
-
 function randomNonce() {
   return [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -27,7 +21,6 @@ function constantTimeEqual(a, b) {
   return diff === 0;
 }
 
-// True when `proof` is a valid signature of `nonce + "\n" + body`.
 async function proofValid(secret, nonce, body, proof) {
   if (!secret || !proof) return false;
   return constantTimeEqual(await hmacHex(secret, `${nonce}\n${body}`), proof);

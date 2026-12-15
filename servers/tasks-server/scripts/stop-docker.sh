@@ -1,6 +1,5 @@
 #!/bin/bash
 
-# Stops and removes the tasks-server container
 
 ###################################################################################################
 # CONFIGURATION

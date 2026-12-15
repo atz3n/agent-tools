@@ -79,9 +79,6 @@ class OdooSession:
 
         initial_cookie = _extract_session_cookie(resp)
 
-        # The login POST must carry the cookie step 1 set, and the body must be
-        # URL-encoded so special characters in user/password/csrf cannot
-        # corrupt the fields.
         conn = self._connection()
         post_body = urlencode(
             {
@@ -145,9 +142,6 @@ class OdooSession:
             raise RuntimeError(f"Empty response from Odoo (HTTP {resp.status}, path={path})")
 
         try:
-            # errors="replace": a non-UTF-8 upstream body (latin-1 gateway
-            # error page etc.) must fail into the JSON error below — a clean
-            # 502 — not escape the handler as a UnicodeDecodeError.
             result = json.loads(data.decode("utf-8", errors="replace"))
         except json.JSONDecodeError as exc:
             raise RuntimeError(

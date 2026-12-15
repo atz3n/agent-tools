@@ -1,17 +1,5 @@
 #!/bin/bash
 
-# =============================================================================
-# SECTION 22: Session signal traps — a closed terminal must not orphan the
-# container. Covers start_session ('run'), attach_session ('resume') and the
-# 'ask' cleanup. Only current images are supported (idling entrypoint); the
-# session is always an attached 'docker exec'.
-#
-# Mocked docker only: the shim BLOCKS on 'exec' so the test can signal the
-# pia process mid-session (as closing a terminal would) and then check which
-# cleanup call the trap made. Also asserts the pre-existing lifecycles still
-# hold: normal end stops the container, exec failure (rc 126) leaves it
-# running.
-# =============================================================================
 echo ""
 echo -e "${YELLOW}=== SECTION 22: Session signal traps (no orphans on HUP) ===${NC}"
 
@@ -44,20 +32,15 @@ exit 0
 SHIM
 chmod +x "$ST_DIR/docker"
 
-# Sourceable copy of pia.sh (everything before the MAIN dispatcher).
 ST_LIB="$ST_DIR/lib.sh"
 st_main_line=$(grep -n '^# MAIN$' "$AGENTS" | cut -d: -f1)
 sed "$((st_main_line - 2)),\$d" "$AGENTS" > "$ST_LIB"
 
-# st_setup EXECMODE — configure the shim for one case ('block', 'fail', or
-# empty for a session that ends immediately).
 st_setup() {
     printf '%s' "$1" > "$ST_DIR/execmode"
     : > "$ST_DIR/calls"
 }
 
-# st_await_attached — wait (max ~5s) until the shim log shows the session
-# attached, so the signal is only sent while the trap is armed.
 st_await_attached() {
     local i=0
     while [ $i -lt 50 ]; do
@@ -67,15 +50,8 @@ st_await_attached() {
     return 1
 }
 
-# st_run TARGET SIGNAL — run a session target under the shim; SIGNAL empty
-# lets the session end normally, otherwise it is sent mid-session. Waits for
-# the process to die (the trap must not hang) and leaves the call log in
-# ST_CALLS. TARGET 'ask' goes through the real CLI, everything else sources
-# the function directly.
 st_run() {
     local target="$1" signal="$2" pid i
-    # 'exec' so $! IS the session process — a plain subshell would take the
-    # signal instead of the trapped bash running the session.
     if [ "$target" = "ask" ]; then
         ( PATH="$ST_DIR:$PATH" exec bash "$AGENTS" ask "hello" < /dev/null > /dev/null 2>&1 ) &
     else
@@ -90,13 +66,11 @@ st_run() {
     while kill -0 "$pid" 2>/dev/null && [ $i -lt 100 ]; do
         sleep 0.1; i=$((i + 1))
     done
-    # Never wait on a missed trap; the shim's own sleep bounds itself.
     kill -9 "$pid" 2>/dev/null
     wait "$pid" 2>/dev/null || true
     ST_CALLS=$(cat "$ST_DIR/calls" 2>/dev/null || true)
 }
 
-# st_contains PHRASE — 0 when the last run's log contains PHRASE.
 st_contains() { printf '%s\n' "$ST_CALLS" | grep -qF -- "$1"; }
 
 st_assert() {
@@ -113,9 +87,6 @@ st_assert() {
 }
 
 # --- Static wiring ----------------------------------------------------------
-# One helper definition, three armed call sites (run, resume, ask) and three
-# disarms. If a new blocking session path is added without a trap, these
-# counts catch it.
 n=$(grep -c '^trap_session_signals()' "$AGENTS")
 [ "$n" -eq 1 ] && ok=yes || ok=no
 st_assert "$ok" "trap_session_signals is defined exactly once (found $n)"
@@ -155,7 +126,6 @@ st_run attach_session ""
 st_contains "docker stop $ST_ID" && ok=yes || ok=no
 st_assert "$ok" "resume: normal session end still stops the container"
 
-# Pre-existing rule: exec could not run pi (rc 126) — leave it running.
 st_setup fail
 st_run attach_session ""
 st_contains "docker stop" && ok=no || ok=yes

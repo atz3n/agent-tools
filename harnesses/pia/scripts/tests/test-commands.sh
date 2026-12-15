@@ -61,8 +61,6 @@ capture_output run -z
 assert_exit_code 1 "$CAPTURED_EXIT" "run -z should exit 1"
 assert_output_contains "Unknown option:" "$CAPTURED_OUTPUT" "Should show unknown short option error"
 
-# These parse-check runs may actually create and start containers with the
-# given names — register them so cleanup removes them by exact name.
 register_test_container pia-test-run-mounter pia-test-run-m pia-test-interleave \
     pia-test-preopts pia-my-test_container_123 pia-agent-abc123 pia-first-name
 
@@ -88,8 +86,6 @@ capture_output run first-name second-name third-name
 assert_output_not_contains "Unknown option" "$CAPTURED_OUTPUT" "run with multiple positional args should take first as name"
 
 # --- Error: --mount as the last argument has no value ---
-# A missing value must be a hard error: continuing would create a random-named
-# container without the requested mount, outside the test cleanup.
 
 capture_output run --mount
 assert_exit_code 1 "$CAPTURED_EXIT" "run --mount without value should exit 1"
@@ -106,12 +102,10 @@ assert_output_contains "requires a value" "$CAPTURED_OUTPUT" "restart -m without
 
 # --- Happy path: run creates a new container ---
 
-# Clean up any leftover container
 RUN_TEST="pia-test-run-new-$$"
 register_test_container "$RUN_TEST"
 docker rm -f "$RUN_TEST" > /dev/null 2>&1 || true
 
-# Verify pia image exists (prerequisite)
 if docker image inspect pia > /dev/null 2>&1; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: pia image exists (prerequisite for run tests)"
@@ -122,12 +116,8 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Run with a named container — docker run -it needs a TTY.
-# When stdin is /dev/null, docker run fails immediately (no container created).
-# We verify the script at least attempts to start the container.
 capture_output run "$RUN_TEST"
 
-# Script should report starting the container
 if echo "$CAPTURED_OUTPUT" | grep -q "Starting agent container"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: run attempts to start the container"
@@ -140,15 +130,11 @@ fi
 
 # --- Happy path: run with auto-generated name ---
 
-# Run without a name — should generate one
 capture_output run --mount /tmp
 
-# The container gets a random name — register it from the output so cleanup
-# removes this exact container (name patterns cannot identify it reliably).
 AUTO_NAME="$(echo "$CAPTURED_OUTPUT" | grep -oE 'pia-[a-z0-9]{8}' | head -1)"
 register_test_container "$AUTO_NAME"
 
-# Should have attempted to start (output mentions starting or the auto name)
 if echo "$CAPTURED_OUTPUT" | grep -qE "(Starting agent|pia-[a-z0-9]{8})"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: run with auto-generated name produces a name"
@@ -161,15 +147,12 @@ fi
 
 # --- Happy path: run with --mount option ---
 
-# Clean up
 RUN_MOUNT_TEST="pia-test-run-mount-$$"
 register_test_container "$RUN_MOUNT_TEST"
 docker rm -f "$RUN_MOUNT_TEST" > /dev/null 2>&1 || true
 
-# Run with mount — verify the script attempts to start with the mount
 capture_output run "$RUN_MOUNT_TEST" --mount /tmp
 
-# Script should report starting the container
 if echo "$CAPTURED_OUTPUT" | grep -q "Starting agent container"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: run with --mount attempts to start container"
@@ -182,13 +165,11 @@ fi
 
 # --- Error: container already running ---
 
-# Create a running container
 RUN_RUNNING="pia-test-run-running-$$"
 register_test_container "$RUN_RUNNING"
 docker rm -f "$RUN_RUNNING" > /dev/null 2>&1 || true
 docker run -d --name "$RUN_RUNNING" alpine:latest sleep 3600 > /dev/null 2>&1
 
-# Verify it's running
 if docker ps --filter "name=^${RUN_RUNNING}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: test container is running"
@@ -199,7 +180,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Try to run again — should error
 RUNNING_OUTPUT=$()
 RUNNING_EXIT=0
 RUNNING_OUTPUT=$(timeout 3 bash "$AGENTS" run "$RUN_RUNNING" < /dev/null 2>&1) || RUNNING_EXIT=$?
@@ -210,10 +190,8 @@ assert_output_contains "pia exec" "$RUNNING_OUTPUT" "run should suggest pia exec
 
 # --- Happy path: run with stopped container (docker start + exec) ---
 
-# Stop the running container
 docker stop "$RUN_RUNNING" > /dev/null 2>&1
 
-# Verify it's stopped
 if docker ps -a --filter "name=^${RUN_RUNNING}$" --format '{{.Status}}' 2>/dev/null | grep -qi "exited"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: test container is stopped"
@@ -224,14 +202,10 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Run again — attach_session starts the stopped container with 'docker start'
-# and attaches pi via 'docker exec' (which fails on alpine, rc 127, leaving
-# the container running on purpose).
 RUNNING_OUTPUT=$()
 RUNNING_EXIT=0
 RUNNING_OUTPUT=$(timeout 3 bash "$AGENTS" run "$RUN_RUNNING" < /dev/null 2>&1) || RUNNING_EXIT=$?
 
-# Container should now be running (started before the session attach).
 if docker ps --filter "name=^${RUN_RUNNING}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: run with stopped container started it (container is now running)"
@@ -248,7 +222,6 @@ RUN_BAD_MOUNT="pia-test-run-badmount-$$"
 register_test_container "$RUN_BAD_MOUNT"
 docker rm -f "$RUN_BAD_MOUNT" > /dev/null 2>&1 || true
 
-# Run with non-existent mount dir — should error before checking image
 capture_output run "$RUN_BAD_MOUNT" --mount /nonexistent/path/xyz
 assert_exit_code 1 "$CAPTURED_EXIT" "run should exit 1 with invalid mount dir"
 assert_output_contains "does not exist" "$CAPTURED_OUTPUT" "run should report mount directory does not exist"
@@ -290,7 +263,6 @@ if docker image inspect pia > /dev/null 2>&1; then
     assert_exit_code 0 "$CAPTURED_EXIT" "create should exit 0"
     assert_output_contains "created but not started" "$CAPTURED_OUTPUT" "create should report the container was not started"
 
-    # Container must exist but must NOT be running
     if docker container inspect "$CREATE_TEST" > /dev/null 2>&1; then
         TOTAL=$((TOTAL + 1))
         echo -e "  ${GREEN}PASS${NC}: create produced an existing container"
@@ -311,7 +283,6 @@ if docker image inspect pia > /dev/null 2>&1; then
         FAIL=$((FAIL + 1))
     fi
 
-    # The mount must be present on the created container
     if docker container inspect "$CREATE_TEST" 2>/dev/null | grep -q '"/workspace"'; then
         TOTAL=$((TOTAL + 1))
         echo -e "  ${GREEN}PASS${NC}: created container has the /workspace mount"
@@ -426,9 +397,6 @@ if docker image inspect pia > /dev/null 2>&1; then
     docker rm -f "$SSH_IGNORED" > /dev/null 2>&1 || true
     bash "$AGENTS" create "$SSH_IGNORED" > /dev/null 2>&1 || true
 
-    # Docker cannot add a mount to an existing container, so '--ssh' here is a
-    # flag the CLI cannot honor. Silently starting the container anyway is what
-    # left a session believing it had SSH when it had none.
     SSH_IGNORED_OUT=$(timeout 30 bash "$AGENTS" run "$SSH_IGNORED" --ssh < /dev/null 2>&1) || true
     docker stop "$SSH_IGNORED" > /dev/null 2>&1 || true
 
@@ -440,11 +408,6 @@ if docker image inspect pia > /dev/null 2>&1; then
     docker rm -f "$SSH_IGNORED" > /dev/null 2>&1 || true
 
     # ---- A forward whose socket is gone is re-bound by a recreate ----
-    # The mount holds the socket the host path pointed at when the container was
-    # made. Once that agent is gone, only a recreate can point the container at
-    # the live one — and the flag diff cannot see it, because '--ssh' is
-    # unchanged. A real agent is used, because 'is there a file' is exactly the
-    # check that lies here.
     if command -v ssh-agent > /dev/null 2>&1; then
         wait_for_socket() {
             local sock="$1" waited=0
@@ -507,17 +470,11 @@ assert_stderr_contains "Please provide a prompt" "$CAPTURED_OUTPUT" "ask without
 
 # --- Named container does not exist ---
 
-# When the first arg names an existing container it is the NAME; here it does
-# not exist and a prompt follows, so ask must reject it instead of treating
-# everything as an ephemeral prompt.
 capture_output ask nonexistent-container-xyz "hello there"
 assert_exit_code 1 "$CAPTURED_EXIT" "ask on non-existent named container should exit 1"
 assert_stderr_contains "does not exist" "$CAPTURED_OUTPUT" "ask should report the container does not exist"
 
 # --- Happy flow: ask starts a stopped container on demand, then stops it again ---
-# The container is plain alpine: 'pi' is not in it, so the docker exec fails
-# immediately (exit 127) without invoking any model, while the real
-# start-on-demand and stop-afterwards logic still runs.
 
 ASK_STOPPED="pia-test-ask-stopped-$$"
 register_test_container "$ASK_STOPPED"
@@ -541,7 +498,6 @@ ASK_STOPPED_OUT=$(timeout 15 bash "$AGENTS" ask "$ASK_STOPPED" "hello from test"
 assert_output_contains "Starting stopped container" "$ASK_STOPPED_OUT" "ask should start the stopped container on demand"
 assert_exit_code 127 "$ASK_STOPPED_RC" "ask should propagate the docker exec exit code (pi missing → 127)"
 
-# The container must be stopped again — ask only started it for this prompt.
 if [ "$(docker container inspect -f '{{.State.Running}}' "$ASK_STOPPED" 2>/dev/null)" = "false" ]; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: ask stopped the container it had started"
@@ -613,7 +569,6 @@ register_test_container "$STOP_TEST"
 docker rm -f "$STOP_TEST" > /dev/null 2>&1 || true
 docker run -d --name "$STOP_TEST" alpine:latest sleep 3600 > /dev/null 2>&1
 
-# Verify container is running
 if docker ps --filter "name=^${STOP_TEST}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: test container is running before stop"
@@ -624,17 +579,13 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Stop the container — docker stop may hang in this environment, so we
-# verify the script at least attempts to stop it, then force-stop with kill
 STOP_OUTPUT=$()
 STOP_EXIT=0
 STOP_OUTPUT=$(timeout 3 bash "$AGENTS" stop "$STOP_TEST" < /dev/null 2>&1) || STOP_EXIT=$?
 assert_output_contains "Stopping container" "$STOP_OUTPUT" "stop should report stopping"
 
-# Force-stop the container (docker stop hangs in this env)
 docker kill "$STOP_TEST" > /dev/null 2>&1 || true
 
-# Verify container is now stopped
 if docker ps -a --filter "name=^${STOP_TEST}$" --format '{{.Status}}' 2>/dev/null | grep -qi "exited"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: container was stopped (force-killed)"
@@ -653,20 +604,17 @@ assert_output_contains "already stopped" "$CAPTURED_OUTPUT" "stop should report 
 
 # --- Container with prefix missing ---
 
-# Create a new running container
 STOP_PREFIX="pia-test-stop-prefix-$$"
 register_test_container "$STOP_PREFIX"
 docker rm -f "$STOP_PREFIX" > /dev/null 2>&1 || true
 docker run -d --name "$STOP_PREFIX" alpine:latest sleep 3600 > /dev/null 2>&1
 
-# Stop with prefix already present — verify script attempts to stop, then force-kill
 STOP_PREFIX_OUTPUT=$()
 STOP_PREFIX_EXIT=0
 STOP_PREFIX_OUTPUT=$(timeout 3 bash "$AGENTS" stop "$STOP_PREFIX" < /dev/null 2>&1) || STOP_PREFIX_EXIT=$?
 assert_output_contains "Stopping container" "$STOP_PREFIX_OUTPUT" "stop should report stopping"
 docker kill "$STOP_PREFIX" > /dev/null 2>&1 || true
 
-# Verify stopped
 if docker ps -a --filter "name=^${STOP_PREFIX}$" --format '{{.Status}}' 2>/dev/null | grep -qi "exited"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: stop works with full prefixed name"
@@ -726,8 +674,6 @@ assert_output_contains "NAME" "$CAPTURED_OUTPUT" "list should show NAME column"
 assert_output_contains "STATUS" "$CAPTURED_OUTPUT" "list should show STATUS column"
 assert_output_contains "CREATED" "$CAPTURED_OUTPUT" "list should show CREATED column"
 
-# 'list' takes no arguments — rejecting them is the contract (an ignored
-# argument would make a typo look like a filter that matched nothing).
 capture_output list extra-arg
 assert_exit_code 1 "$CAPTURED_EXIT" "list with an argument should fail"
 assert_output_contains "does not take arguments" "$CAPTURED_OUTPUT" "list should reject arguments"
@@ -737,8 +683,6 @@ capture_output list --help
 assert_exit_code 0 "$CAPTURED_EXIT" "list --help should exit 0"
 assert_output_contains "Lists every agent container" "$CAPTURED_OUTPUT" "list --help should explain the command"
 
-# Verify the empty-state message (no pia-* containers should exist in test env)
-# — needs a fresh capture, the assertions above leave --help output behind
 capture_output list
 if echo "$CAPTURED_OUTPUT" | grep -qE "(no agent containers found|NAME.*STATUS.*CREATED)"; then
     TOTAL=$((TOTAL + 1))
@@ -752,7 +696,6 @@ fi
 
 # --- Happy path: list shows running and stopped pia-* containers ---
 
-# Create one running and one stopped pia-* container
 LS_RUNNING="pia-test-ls-run-$$"
 register_test_container "$LS_RUNNING"
 LS_STOPPED="pia-test-ls-stop-$$"
@@ -762,7 +705,6 @@ docker run -d --name "$LS_RUNNING" alpine:latest sleep 3600 > /dev/null 2>&1
 docker run -d --name "$LS_STOPPED" alpine:latest sleep 3600 > /dev/null 2>&1
 docker stop "$LS_STOPPED" > /dev/null 2>&1
 
-# Verify both containers exist
 docker ps -a --filter "name=^${LS_RUNNING}$" > /dev/null 2>&1
 RUNNING_EXISTS=$?
 docker ps -a --filter "name=^${LS_STOPPED}$" > /dev/null 2>&1
@@ -778,10 +720,8 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Run ls — it should show both containers
 capture_output list
 
-# Both container names should appear in the output
 if echo "$CAPTURED_OUTPUT" | grep -q "$LS_RUNNING"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: list shows running container name"
@@ -802,7 +742,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify status columns show different values for each container
 running_status=$(echo "$CAPTURED_OUTPUT" | grep "$LS_RUNNING" | awk '{print $2}')
 stopped_status=$(echo "$CAPTURED_OUTPUT" | grep "$LS_STOPPED" | awk '{print $2}')
 
@@ -828,13 +767,11 @@ fi
 
 # --- Non-pia-* containers are filtered out ---
 
-# Create a non-pia container
 NON_PIA="not-pia-container-$$"
 register_test_container "$NON_PIA"
 docker rm -f "$NON_PIA" > /dev/null 2>&1 || true
 docker run -d --name "$NON_PIA" alpine:latest sleep 3600 > /dev/null 2>&1
 
-# Run ls — the non-pia container should NOT appear
 capture_output list
 
 if ! echo "$CAPTURED_OUTPUT" | grep -q "$NON_PIA"; then
@@ -926,7 +863,6 @@ assert_stderr_contains "does not exist" "$CAPTURED_OUTPUT" "Should show containe
 
 # --- Happy path: restart a running container ---
 
-# Verify pia image exists (prerequisite)
 if docker image inspect pia > /dev/null 2>&1; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: pia image exists (prerequisite for restart tests)"
@@ -941,12 +877,10 @@ RESTART_TEST="pia-test-restart-run-$$"
 register_test_container "$RESTART_TEST"
 RESTART_OLD_ID=""
 
-# Create initial container and capture its ID
 docker rm -f "$RESTART_TEST" > /dev/null 2>&1 || true
 docker run -d --name "$RESTART_TEST" alpine:latest sleep 3600 > /dev/null 2>&1
 RESTART_OLD_ID=$(docker inspect --format '{{.Id}}' "$RESTART_TEST" 2>/dev/null)
 
-# Verify container is running
 if docker ps --filter "name=^${RESTART_TEST}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: test container is running before restart"
@@ -957,14 +891,10 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Restart the container (--fresh forces the historical recreate flow; a bare
-# restart with unchanged flags would take the resume branch) — docker stop
-# may hang, so we use a longer timeout and verify the full restart flow
 RESTART_OUTPUT=$()
 RESTART_EXIT=0
 RESTART_OUTPUT=$(timeout 15 bash "$AGENTS" restart "$RESTART_TEST" --fresh < /dev/null 2>&1) || RESTART_EXIT=$?
 
-# Verify the script went through the restart flow
 if echo "$RESTART_OUTPUT" | grep -q "Stopping container" && \
    echo "$RESTART_OUTPUT" | grep -q "Removing container" && \
    echo "$RESTART_OUTPUT" | grep -q "Starting fresh agent container"; then
@@ -977,7 +907,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify the old container is gone
 if [ -n "$RESTART_OLD_ID" ] && ! docker inspect "$RESTART_OLD_ID" > /dev/null 2>&1; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: old container was removed during restart"
@@ -988,9 +917,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify a new container exists with the same name
-# Note: docker run -it fails without a TTY, so the new container may not exist.
-# We check that the script at least attempted to create it.
 if echo "$RESTART_OUTPUT" | grep -q "Starting fresh agent container"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: restart attempted to create new container"
@@ -1001,26 +927,20 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Restart should work on a stopped container too (--fresh recreate flow)
-# Stop the current container
 docker stop "$RESTART_TEST" > /dev/null 2>&1 || docker kill "$RESTART_TEST" > /dev/null 2>&1 || true
 docker rm -f "$RESTART_TEST" > /dev/null 2>&1 || true
 
-# Create a new container
 RESTART_TEST2="pia-test-restart-stop-$$"
 register_test_container "$RESTART_TEST2"
 docker run -d --name "$RESTART_TEST2" alpine:latest sleep 3600 > /dev/null 2>&1
 RESTART_OLD_ID2=$(docker inspect --format '{{.Id}}' "$RESTART_TEST2" 2>/dev/null)
 
-# Stop it (simulate stopped state)
 docker stop "$RESTART_TEST2" > /dev/null 2>&1 || docker kill "$RESTART_TEST2" > /dev/null 2>&1 || true
 
-# Restart should stop (already stopped), remove, and create fresh
 RESTART2_OUTPUT=$()
 RESTART2_EXIT=0
 RESTART2_OUTPUT=$(timeout 15 bash "$AGENTS" restart "$RESTART_TEST2" --fresh < /dev/null 2>&1) || RESTART2_EXIT=$?
 
-# Verify the script went through the restart flow
 if echo "$RESTART2_OUTPUT" | grep -q "Removing container" && \
    echo "$RESTART2_OUTPUT" | grep -q "Starting fresh agent container"; then
     TOTAL=$((TOTAL + 1))
@@ -1032,7 +952,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify old container is gone
 if [ -n "$RESTART_OLD_ID2" ] && ! docker inspect "$RESTART_OLD_ID2" > /dev/null 2>&1; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: old stopped container was removed during restart"
@@ -1043,7 +962,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify new container creation was attempted
 if echo "$RESTART2_OUTPUT" | grep -q "Starting fresh agent container"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: restart attempted to create new container from stopped state"
@@ -1056,8 +974,6 @@ fi
 
 # --- session-preserving restart branches ----------------------------------------
 
-# (a) restart with NO options on a container whose (empty) run config already
-#     matches → resume in place: same container, no stop/rm/run flow.
 R15_KEEP="pia-test-restart-keep-$$"
 register_test_container "$R15_KEEP"
 docker rm -f "$R15_KEEP" > /dev/null 2>&1 || true
@@ -1097,8 +1013,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# (b) changed flags (-m on a container without a mount) → recreate, but the
-#     pi session state is saved out and restored, and pi is continued.
 R15_CARRY="pia-test-restart-carry-$$"
 register_test_container "$R15_CARRY"
 docker rm -f "$R15_CARRY" > /dev/null 2>&1 || true
@@ -1150,8 +1064,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# (c) --fresh forces the historical recreate + fresh session even when the
-#     requested flags match the container exactly.
 R15_FRESH="pia-test-restart-fresh-$$"
 register_test_container "$R15_FRESH"
 docker rm -f "$R15_FRESH" > /dev/null 2>&1 || true
@@ -1183,7 +1095,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# (d) --fresh is restart-only; run/create reject it
 R15_RUN_FRESH=$(timeout 10 bash "$AGENTS" run some-container --fresh < /dev/null 2>&1) || true
 if echo "$R15_RUN_FRESH" | grep -q "applies to 'restart' only"; then
     TOTAL=$((TOTAL + 1))
@@ -1195,10 +1106,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# (e) carry-over: a flag change unrelated to the mount must NOT drop the
-#     existing /workspace mount — unspecified options inherit the container's
-#     current config. Also guards the 'set -u' crash on an unset
-#     SSH_AUTH_SOCK, which would abort the recreate mid-way and lose the agent.
 R15_INH="pia-test-restart-inherit-$$"
 register_test_container "$R15_INH"
 docker rm -f "$R15_INH" > /dev/null 2>&1 || true
@@ -1262,13 +1169,11 @@ assert_stderr_contains "does not exist" "$CAPTURED_OUTPUT" "Should show containe
 
 # --- Happy path: exec with a command ---
 
-# Create a running container (use debian for bash support)
 EXEC_TEST="pia-test-exec-run-$$"
 register_test_container "$EXEC_TEST"
 docker rm -f "$EXEC_TEST" > /dev/null 2>&1 || true
 docker run -d --name "$EXEC_TEST" debian:latest sleep 3600 > /dev/null 2>&1
 
-# Verify container is running
 if docker ps --filter "name=^${EXEC_TEST}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: test container is running before exec"
@@ -1279,7 +1184,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Exec with a command should work
 EXEC_OUTPUT=$()
 EXEC_EXIT=0
 EXEC_OUTPUT=$(timeout 5 bash "$AGENTS" exec "$EXEC_TEST" echo "hello-from-container" < /dev/null 2>&1) || EXEC_EXIT=$?
@@ -1294,7 +1198,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Exec with a more complex command
 EXEC_OUTPUT2=$()
 EXEC_EXIT2=0
 EXEC_OUTPUT2=$(timeout 5 bash "$AGENTS" exec "$EXEC_TEST" ls /tmp < /dev/null 2>&1) || EXEC_EXIT2=$?
@@ -1309,11 +1212,8 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Exec on a stopped container should fail
-# Stop the container
 docker stop "$EXEC_TEST" > /dev/null 2>&1 || docker kill "$EXEC_TEST" > /dev/null 2>&1 || true
 
-# Verify container is stopped
 if docker ps -a --filter "name=^${EXEC_TEST}$" --format '{{.Status}}' 2>/dev/null | grep -qi "exited"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: test container is stopped"
@@ -1324,7 +1224,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Exec on stopped container should error
 EXEC_STOPPED_OUTPUT=$()
 EXEC_STOPPED_EXIT=0
 EXEC_STOPPED_OUTPUT=$(timeout 3 bash "$AGENTS" exec "$EXEC_TEST" echo test < /dev/null 2>&1) || EXEC_STOPPED_EXIT=$?
@@ -1335,16 +1234,12 @@ assert_output_contains "pia run" "$EXEC_STOPPED_OUTPUT" "exec should suggest pia
 
 # --- Exec with interactive shell (no command) ---
 
-# Start the container again
 docker start "$EXEC_TEST" > /dev/null 2>&1 || true
 
-# Exec without a command should attempt interactive shell (will hang, timeout kills it)
 EXEC_INTERACTIVE_OUTPUT=$()
 EXEC_INTERACTIVE_EXIT=0
 EXEC_INTERACTIVE_OUTPUT=$(timeout 3 bash "$AGENTS" exec "$EXEC_TEST" < /dev/null 2>&1) || EXEC_INTERACTIVE_EXIT=$?
 
-# The script should attempt to exec (docker exec -it will hang without TTY)
-# We can't verify the output easily since it hangs, but we check it didn't error
 if echo "$EXEC_INTERACTIVE_OUTPUT" | grep -q "not running\|does not exist\|Please provide"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${RED}FAIL${NC}: exec interactive should not error (got '$EXEC_INTERACTIVE_OUTPUT')"
@@ -1373,7 +1268,6 @@ assert_exit_code 1 "$CAPTURED_EXIT" "clean with an argument should fail"
 assert_output_contains "does not take arguments" "$CAPTURED_OUTPUT" "clean should reject arguments"
 assert_output_contains "pia rm <NAME>" "$CAPTURED_OUTPUT" "clean should point at 'rm <NAME>'"
 
-# --help must print usage, not remove containers
 capture_output clean --help
 assert_exit_code 0 "$CAPTURED_EXIT" "clean --help should exit 0"
 assert_output_contains "Removes every stopped agent container" "$CAPTURED_OUTPUT" "clean --help should explain the command"
@@ -1385,7 +1279,6 @@ capture_output clean
 assert_exit_code 0 "$CAPTURED_EXIT" "clean should exit 0"
 assert_output_contains "Removing all stopped agent containers" "$CAPTURED_OUTPUT" "clean should show starting message"
 
-# Verify it reports no stopped containers (none should exist in test env)
 if echo "$CAPTURED_OUTPUT" | grep -qE "(No stopped agent containers to remove|Removed [0-9]+ stopped)"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: clean reports stopped container count"
@@ -1398,7 +1291,6 @@ fi
 
 # --- Happy path: clean removes stopped containers ---
 
-# Create two stopped containers for pruning
 CLEAN_TEST_1="pia-test-clean-1-$$"
 register_test_container "$CLEAN_TEST_1"
 CLEAN_TEST_2="pia-test-clean-2-$$"
@@ -1409,7 +1301,6 @@ docker run -d --name "$CLEAN_TEST_2" alpine:latest sleep 3600 > /dev/null 2>&1
 docker stop "$CLEAN_TEST_1" > /dev/null 2>&1
 docker stop "$CLEAN_TEST_2" > /dev/null 2>&1
 
-# Verify both are stopped
 stopped_count=$(docker ps -a --filter "name=^pia-test-clean" --filter "status=exited" --format '{{.Names}}' 2>/dev/null | wc -l)
 if [ "$stopped_count" -ge 2 ]; then
     TOTAL=$((TOTAL + 1))
@@ -1421,12 +1312,10 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Run clean — it should remove both stopped containers
 capture_output clean
 assert_exit_code 0 "$CAPTURED_EXIT" "clean should exit 0"
 assert_output_contains "Removed 2 stopped container" "$CAPTURED_OUTPUT" "clean should report removing 2 containers"
 
-# Verify both containers are gone
 for container in "$CLEAN_TEST_1" "$CLEAN_TEST_2"; do
     if ! docker ps -a --filter "name=^${container}$" --format '{{.Names}}' 2>/dev/null | grep -q "$container"; then
         TOTAL=$((TOTAL + 1))
@@ -1450,7 +1339,6 @@ docker run -d --name "$KEEP_CLEAN" alpine:latest sleep 3600 > /dev/null 2>&1
 docker run -d --name "$PLAIN_CLEAN" alpine:latest sleep 3600 > /dev/null 2>&1
 docker stop "$KEEP_CLEAN" "$PLAIN_CLEAN" > /dev/null 2>&1
 
-# Clean should remove only the non-kept stopped container
 capture_output clean
 assert_exit_code 0 "$CAPTURED_EXIT" "clean should exit 0 with kept containers"
 assert_output_contains "Removed 1 stopped container" "$CAPTURED_OUTPUT" "clean should skip the kept container in the count"
@@ -1482,13 +1370,11 @@ docker rm -f "$KEEP_CLEAN" > /dev/null 2>&1 || true
 
 # --- Running containers are NOT cleaned ---
 
-# Create a running container
 RUNNING_TEST="pia-test-running-$$"
 register_test_container "$RUNNING_TEST"
 docker rm -f "$RUNNING_TEST" > /dev/null 2>&1 || true
 docker run -d --name "$RUNNING_TEST" alpine:latest sleep 3600 > /dev/null 2>&1
 
-# Verify it is running
 if docker ps --filter "name=^${RUNNING_TEST}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: running container is up before clean"
@@ -1499,7 +1385,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Run clean — the running container should survive
 capture_output clean
 
 if docker ps --filter "name=^${RUNNING_TEST}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
@@ -1514,21 +1399,17 @@ fi
 
 # --- Mixed state: one stopped, one running ---
 
-# Stop the previously running container
 docker stop "$RUNNING_TEST" > /dev/null 2>&1 || true
 
-# Create a new running container
 NEW_RUNNING="pia-test-running-2-$$"
 register_test_container "$NEW_RUNNING"
 docker rm -f "$NEW_RUNNING" > /dev/null 2>&1 || true
 docker run -d --name "$NEW_RUNNING" alpine:latest sleep 3600 > /dev/null 2>&1
 
-# Clean should only remove the stopped one, not the new running one
 capture_output clean
 assert_exit_code 0 "$CAPTURED_EXIT" "clean should exit 0 with mixed state"
 assert_output_contains "Removed 1 stopped container" "$CAPTURED_OUTPUT" "clean should report removing only stopped containers"
 
-# Verify the stopped container is gone
 if ! docker ps -a --filter "name=^${RUNNING_TEST}$" --format '{{.Names}}' 2>/dev/null | grep -q "$RUNNING_TEST"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: stopped container was removed"
@@ -1539,7 +1420,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Verify the running container still exists
 if docker ps --filter "name=^${NEW_RUNNING}$" --format '{{.Names}}' 2>/dev/null | grep -q "$NEW_RUNNING"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: running container still exists after clean"
@@ -1564,14 +1444,10 @@ echo -e "${YELLOW}=== SECTION 10: The 'resume' command ===${NC}"
 
 # --- Isolation helpers ---
 
-# Mirror of cmd_resume's selection: the exited pia-* container that stopped
-# last. 'docker ps' sorts by creation time, so the stop time is read from
-# State.FinishedAt via 'docker inspect'.
 resume_target() {
     local ids
     ids=$(docker ps -a --filter "name=^pia-" --filter "status=exited" --format '{{.ID}}' 2>/dev/null | tr '\n' ' ')
     [ -n "${ids// /}" ] || return 0
-    # shellcheck disable=SC2086
     docker inspect --format $'{{.State.FinishedAt}}\t{{.Name}}' $ids 2>/dev/null | awk -F'\t' '{
         ts = $1; sub(/Z$/, "", ts); name = $2; sub(/^\//, "", name); frac = ""
         if (ts ~ /\./) { frac = ts; sub(/^[^.]*\./, "", frac); sub(/\..*$/, "", ts) }
@@ -1579,9 +1455,6 @@ resume_target() {
     }' | sort | tail -1 | cut -f3
 }
 
-# True if any stopped agent containers exist that this suite did not create.
-# Such containers would hijack the 'empty environment' assertions (and
-# would be started by resume), so those tests skip when they are present.
 foreign_stopped_present() {
     local n
     n=$(docker ps -a --filter "name=^pia-" --filter "status=exited" --format '{{.Names}}' 2>/dev/null \
@@ -1589,15 +1462,11 @@ foreign_stopped_present() {
     [ "$n" -gt 0 ]
 }
 
-# Remove stopped leftovers from earlier sections so they cannot hijack the
-# resume target or the empty-environment checks below.
 docker ps -a --filter "name=^pia-" --filter "status=exited" --format '{{.Names}}' 2>/dev/null \
     | grep -E '^(pia-test-|pia-keep-test-|pia-keep-renamed-|pia-keep-conflict-|pia-my-test-container)' \
     | xargs -r docker rm -f > /dev/null 2>&1 || true
 
 # --- Argument handling: 'resume' selects the container itself ---
-# A name must be rejected, not ignored: silently resuming some other session
-# is the worst possible outcome here.
 capture_output resume some-name
 assert_exit_code 1 "$CAPTURED_EXIT" "resume with a name should fail"
 assert_output_contains "does not take a container name" "$CAPTURED_OUTPUT" "resume should reject a name"
@@ -1611,8 +1480,6 @@ assert_exit_code 0 "$CAPTURED_EXIT" "resume --help should exit 0"
 assert_output_contains "takes no container name" "$CAPTURED_OUTPUT" "resume --help should explain the command"
 
 # --- Empty state: no stopped containers ---
-# Only testable when nothing is stopped outside the suite — otherwise
-# resume would start a foreign container, so skip instead of interfering.
 
 if foreign_stopped_present; then
     echo -e "  ${YELLOW}SKIP${NC}: stopped pia-* containers exist outside the suite — empty-state resume test skipped"
@@ -1625,14 +1492,12 @@ fi
 
 # --- Happy path: resume a stopped container ---
 
-# Create a stopped container for testing
 TEST_CONTAINER="pia-test-resume-$$"
 register_test_container "$TEST_CONTAINER"
 docker rm -f "$TEST_CONTAINER" > /dev/null 2>&1 || true
 docker run -d --name "$TEST_CONTAINER" alpine:latest sleep 3600 > /dev/null 2>&1
 docker stop "$TEST_CONTAINER" > /dev/null 2>&1
 
-# Verify container is stopped
 if docker ps -a --filter "name=^${TEST_CONTAINER}$" --format '{{.Status}}' 2>/dev/null | grep -qi "exited"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: test container is stopped before resume"
@@ -1643,14 +1508,8 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Run resume — attach_session starts the container detached ('docker start')
-# and then 'docker exec pi --continue' fails on alpine (rc 127), which
-# deliberately leaves the started container running.
-# Deterministic: TEST_CONTAINER was created now, so it is newer than any
-# container that existed before this section started.
 capture_output resume
 
-# Container should now be running (started before the session attach)
 if docker ps --filter "name=^${TEST_CONTAINER}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: resume started the stopped container (container is now running)"
@@ -1663,19 +1522,13 @@ fi
 
 # --- Multiple stopped containers: resume the one that STOPPED last ---
 
-# Creation order and stop order are deliberately reversed here: the
-# newest-created container is stopped FIRST, so a selection based on the
-# 'docker ps' listing order (which sorts by creation time) would pick the
-# wrong container. The one that stopped last must win.
 OLD_CONTAINER="pia-test-older-$$"
 register_test_container "$OLD_CONTAINER"
 docker rm -f "$OLD_CONTAINER" > /dev/null 2>&1 || true
 docker run -d --name "$OLD_CONTAINER" alpine:latest sleep 3600 > /dev/null 2>&1
 
-# Small delay to ensure creation order is detectable
 sleep 0.5
 
-# Create a newer container, then stop it first; stop the older one afterwards
 NEWER_CONTAINER="pia-test-newer-$$"
 register_test_container "$NEWER_CONTAINER"
 docker rm -f "$NEWER_CONTAINER" > /dev/null 2>&1 || true
@@ -1684,7 +1537,6 @@ docker stop "$NEWER_CONTAINER" > /dev/null 2>&1
 sleep 1
 docker stop "$OLD_CONTAINER" > /dev/null 2>&1
 
-# Verify both are stopped
 if docker ps -a --filter "name=^${NEWER_CONTAINER}$" --format '{{.Status}}' 2>/dev/null | grep -qi "exited"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: newer container is stopped"
@@ -1695,7 +1547,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# The independent expectation (stop time, via docker inspect)
 if [ "$(resume_target)" = "$OLD_CONTAINER" ]; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: the older container is the most recently stopped one"
@@ -1706,11 +1557,8 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# Run resume — it should pick the container that stopped last
-# (OLD_CONTAINER, even though NEWER_CONTAINER is newer-created)
 capture_output resume
 
-# The older (last-stopped) container should now be running
 if docker ps --filter "name=^${OLD_CONTAINER}$" --format '{{.Status}}' 2>/dev/null | grep -qi "up"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: resume picked the most recently stopped container, not the newest-created one"
@@ -1721,7 +1569,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# The newer container should still be stopped
 if docker ps -a --filter "name=^${NEWER_CONTAINER}$" --format '{{.Status}}' 2>/dev/null | grep -qi "exited"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: other stopped container remains stopped (resume only picks latest)"
@@ -1734,13 +1581,9 @@ fi
 
 # --- Second resume: no more stopped containers ---
 
-# The newer container is still stopped from the multi-container test.
-# Remove it so there are no stopped containers left for this test.
 docker rm -f "$NEWER_CONTAINER" > /dev/null 2>&1 || true
 docker rm -f "$OLD_CONTAINER" > /dev/null 2>&1 || true
 
-# Now no stopped containers should remain — but only assert this when no
-# foreign stopped containers exist, otherwise resume would start one.
 if foreign_stopped_present; then
     echo -e "  ${YELLOW}SKIP${NC}: stopped pia-* containers exist outside the suite — 'no stopped containers' and 'rs' alias tests skipped"
 else
@@ -1859,7 +1702,6 @@ capture_output keep renamed-$$ conflict-$$
 assert_exit_code 1 "$CAPTURED_EXIT" "keep onto an existing name should exit 1"
 assert_stderr_contains "already exists" "$CAPTURED_OUTPUT" "keep collision should report target exists"
 
-# Original kept container must be untouched
 if docker ps -a --filter "name=^pia-keep-renamed-$$" --format '{{.Names}}' 2>/dev/null | grep -q "pia-keep-renamed-$$"; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${GREEN}PASS${NC}: failed keep left the original container untouched"
@@ -2089,7 +1931,6 @@ assert_stderr_contains "is not running" "$CAPTURED_OUTPUT" "sh should say the co
 
 docker start "$SH_TEST" > /dev/null 2>&1
 
-# No TTY here, so pia picks 'docker exec -i'; bash reads EOF from /dev/null and exits.
 SH_RC=0
 SH_OUT=$(timeout 10 bash "$AGENTS" sh "$SH_TEST" < /dev/null 2>&1) || SH_RC=$?
 if [ "$SH_RC" -eq 0 ]; then
@@ -2104,11 +1945,6 @@ fi
 
 # --- Auto-select the only running container when NAME is omitted ---
 
-# Deterministic check with a mocked docker: the real-environment variant
-# below only runs when exactly one agent container exists, which is rare on
-# a dev machine. This shim makes 'sole_running_container' see exactly one
-# container regardless of the host's real containers, so the auto-select
-# path is exercised on every run.
 
 SH_MOCK="pia-test-sh-mock-$$"
 SH_SHIM_DIR="$(mktemp -d)"
@@ -2140,9 +1976,6 @@ else
     FAIL=$((FAIL + 1))
 fi
 
-# With no containers at all, the shim reports none — auto-select must fail
-# with the 'provide a container name' guidance instead of hanging or
-# guessing.
 cat > "$SH_SHIM_DIR/docker" <<SHIM
 #!/bin/bash
 case "\$1" in
@@ -2166,9 +1999,6 @@ fi
 
 rm -rf "$SH_SHIM_DIR"
 
-# Real-environment integration check: only meaningful when exactly one
-# agent container is running; skipped otherwise (the mocked test above
-# guarantees the path stays covered).
 RUNNING_PIA=$({ docker ps --filter "name=^pia-" --format '{{.Names}}' 2>/dev/null
     docker ps --filter "label=com.docker.compose.project=pia" --format '{{.Names}}' 2>/dev/null; } | sort -u | grep -c . || true)
 if [ "$RUNNING_PIA" -eq 1 ]; then
@@ -2237,26 +2067,9 @@ echo -e "${YELLOW}=== SECTION 16: The 'monitor' command (mocked docker) ===${NC}
 
 
 MON_NAME="pia-test-monmock"
-# Fixed name, not mktemp: 'run-tests.sh' removes it on exit (including Ctrl-C)
-# along with the other test temp files, so an aborted run leaves nothing behind.
 MON_SHIM_DIR="/tmp/pia-test-monshim-$$"
 rm -rf "$MON_SHIM_DIR"; mkdir -p "$MON_SHIM_DIR"
 
-# One mock 'docker' for every scenario in this section. Its behaviour comes from
-# files that 'mon_setup' writes before each run, so the scenarios read as data
-# rather than as five near-identical shims:
-#   state    what 'docker container inspect' reports: 'running', 'exited',
-#            'missing', or 'running:N' to report running only for the first N
-#            checks — that is how a container disappearing mid-monitor is faked
-#   helper   'yes' if the image has the 'pia-monitor' helper, 'no' if it predates it
-#   sampler  exit code of the 'pia-monitor ...' exec (0 = healthy cycle)
-#   stubborn 'yes' if a helper survives 'pkill' (models a hand-started one that
-#            ignores signals); 'pkill' then reports 0 = "killed something" forever,
-#            while 'no' reports the real 1 = "no process matched"
-#   stats    'yes' (default) if the helper prints the '#stats' sample line the
-#            charts need, 'no' for an image built before charts existed
-#   calls    every 'docker exec' argument list, one per line, so a test can assert
-#            on what actually ran inside the container, not just on the message
 cat > "$MON_SHIM_DIR/docker" <<SHIM
 #!/bin/bash
 mon_read() { cat "$MON_SHIM_DIR/\$1" 2>/dev/null || echo ""; }
@@ -2307,7 +2120,6 @@ exit 0
 SHIM
 chmod +x "$MON_SHIM_DIR/docker"
 
-# mon_setup STATE HELPER SAMPLER [STUBBORN] [STATS] — configure the mock for one scenario.
 mon_setup() {
     printf '%s' "$1" > "$MON_SHIM_DIR/state"
     printf '%s' "$2" > "$MON_SHIM_DIR/helper"
@@ -2318,13 +2130,11 @@ mon_setup() {
     rm -f "$MON_SHIM_DIR/checks"
 }
 
-# mon_run [ARGS...] — run 'monitor' against the mock; sets MON_RC and MON_OUT.
 mon_run() {
     MON_RC=0
     MON_OUT=$(PATH="$MON_SHIM_DIR:$PATH" timeout 5 bash "$AGENTS" monitor "$@" < /dev/null 2>&1) || MON_RC=$?
 }
 
-# mon_assert EXIT_CODE PHRASE DESCRIPTION — the two checks every scenario makes.
 mon_assert() {
     local want_rc="$1" want_text="$2" description="$3"
     TOTAL=$((TOTAL + 1))
@@ -2337,7 +2147,6 @@ mon_assert() {
     fi
 }
 
-# mon_assert_calls PATTERN DESCRIPTION — assert on the recorded 'docker exec' calls.
 mon_assert_calls() {
     local pattern="$1" description="$2"
     TOTAL=$((TOTAL + 1))
@@ -2350,7 +2159,6 @@ mon_assert_calls() {
     fi
 }
 
-# mon_assert_no_calls PATTERN DESCRIPTION — the calls that must NOT have been made.
 mon_assert_no_calls() {
     local pattern="$1" description="$2"
     TOTAL=$((TOTAL + 1))
@@ -2363,8 +2171,6 @@ mon_assert_no_calls() {
     fi
 }
 
-# mon_assert_not_in_output PHRASE DESCRIPTION — the monitor must not print this
-# at all (as opposed to mon_assert, which checks it does).
 mon_assert_not_in_output() {
     local phrase="$1" description="$2"
     TOTAL=$((TOTAL + 1))
@@ -2379,64 +2185,42 @@ mon_assert_not_in_output() {
 
 # --- container resolution ---------------------------------------------------
 
-# An image built before the monitor existed has no helper inside; the user needs
-# to be told how to recover, not just that something failed.
 mon_setup running no 0
 mon_run test-monmock
 mon_assert 1 "no 'pia-monitor' helper" "monitor on an image without the helper explains how to rebuild"
 
-# 'monitor' needs a running container: an existing but stopped one is refused.
 mon_setup exited yes 0
 mon_run test-monmock
 mon_assert 1 "is not running" "monitor on a stopped container asks to start it"
 
-# A name that matches no container at all.
 mon_setup missing yes 0
 mon_run test-monmock
 mon_assert 1 "does not exist" "monitor on a missing container says it does not exist"
 
 # --- what runs inside the container ----------------------------------------
 
-# Cycled mode: one bounded 'pia-monitor cycle <interval>' per pass, and the
-# container is reported running twice (pre-flight + first pass) so the loop must
-# end by itself on the next check instead of spinning or erroring forever.
 mon_setup running:2 yes 0
 mon_run test-monmock -i 1
 mon_assert 0 "shim-sample" "monitor prints the samples the helper produced"
 mon_assert_calls "exec $MON_NAME pia-monitor cycle 1" "monitor runs one bounded 'pia-monitor cycle <interval>' per pass"
 mon_assert 0 "no longer running" "monitor ends by itself when the container stops"
 
-# Nothing may keep capturing inside the container once we stop watching it —
-# 'pia monitor' stops the helper and its tshark on the way out.
 mon_assert_calls "pkill .*pia-monitor" "monitor stops the in-container sampler when it ends"
 
-# ... by naming ONLY its own helper. Stopping the capture is the helper's own
-# signal handler's job; a pattern that also named tshark would kill a tshark the
-# agent runs for its own work.
 mon_assert_no_calls "pkill .*tshark" "monitor's stop pattern names the helper, not tshark"
 
-# ... and only its own MODES. The long-running 'pia-monitor log' destination
-# logger (the history behind 'pia urls') must survive every monitor.
 mon_assert_calls "pkill -f pia-monitor [(]cycle[|]raw[)]" "monitor's stop pattern is narrowed to the monitor modes"
 mon_assert_no_calls "pkill -f pia-monitor$" "monitor never pkills pia-monitor unconditionally (the URL logger would die)"
 
-# Long option and options before the name are accepted like everywhere else.
 mon_setup running:2 yes 0
 mon_run --interval 1 test-monmock
 mon_assert 0 "shim-sample" "monitor accepts --interval before the name"
 mon_assert_calls "exec $MON_NAME pia-monitor cycle 1" "--interval reaches the helper"
 
-# A failing sampler (missing CAP_NET_RAW, vanished interface, ...) already
-# explained itself inside the container; the loop must stop and fail, not print
-# empty cycles as if the container were merely idle. The container keeps
-# answering 'running' here, so the failure cannot be blamed on the container.
 mon_setup running:5 yes 2
 mon_run test-monmock -i 1
 mon_assert 1 "sampler exited with code 2" "monitor stops and fails when the sampler exits non-zero"
 
-# Raw mode: streamed destinations, no resource summary — and bounded chunks, so
-# the loop can notice a gone container (one endless exec would hang forever).
-# Same 'running' twice, so this asserts both the exec form and the loop exit.
 mon_setup running:2 yes 0
 mon_run --raw
 mon_assert 0 "Using the only running container: $MON_NAME" "monitor --raw picks the sole running container"
@@ -2444,9 +2228,6 @@ mon_assert_calls "exec $MON_NAME pia-monitor raw [0-9]+" "monitor --raw runs a b
 mon_assert 0 "no longer running" "monitor --raw ends by itself when the container stops"
 mon_assert_calls "pkill .*pia-monitor" "monitor --raw stops the in-container sampler when it ends"
 
-# '-i' means the same thing in both modes: with --raw it is the chunk length, so
-# the sample interval is never silently ignored (the chunk default of 5s only
-# applies when the option is absent).
 mon_setup running:2 yes 0
 mon_run --raw -i 2
 mon_assert_calls "exec $MON_NAME pia-monitor raw 2" "--interval sets the length of a --raw chunk"
@@ -2456,25 +2237,16 @@ mon_setup running:2 yes 0
 mon_run --raw
 mon_assert_calls "exec $MON_NAME pia-monitor raw 5" "--raw without --interval uses the 5s default chunk"
 
-# Stopping is confirmed, not assumed: 'pkill' returns as soon as the signal is
-# delivered, so a helper that never dies must be reported instead of silently
-# treated as gone — the whole promise is that nothing keeps capturing after
-# 'pia monitor' returns.
 mon_setup running:2 yes 0 yes
 mon_run test-monmock -i 1
 mon_assert 0 "still running" "monitor reports a helper that survives the stop signal"
 
 # --- charts -----------------------------------------------------------------
 
-# On a pipe — which is what 'mon_run' is, it has no pty — the monitor keeps the
-# line view. A frame's escape codes in a log file help nobody, and the sampler is
-# then called exactly as it always was: no 'stats' argument to ask for.
 mon_setup running:2 yes 0
 mon_run test-monmock -i 1
 mon_assert_no_calls "pia-monitor cycle 1 stats" "monitor does not ask for chart samples when stdout is not a terminal"
 
-# '--chart' forces the dashboard anyway — the documented way to drive it from a
-# script or a test, and what draws the frame instead of printing the sample.
 mon_setup running:2 yes 0
 mon_run --chart test-monmock -i 1
 mon_assert 0 "Ctrl-C to stop" "--chart draws the dashboard frame"
@@ -2483,28 +2255,19 @@ mon_assert_calls "exec $MON_NAME pia-monitor cycle 1 stats" "--chart asks the he
 mon_assert_not_in_output "shim-sample" "--chart replaces the helper's own output instead of echoing it"
 mon_assert_calls "pkill .*pia-monitor" "--chart still stops the in-container sampler on the way out"
 
-# An image built before charts existed answers a normal cycle with no '#stats'
-# line. Drawing an empty frame forever would read as an idle container, so the
-# monitor says what it found, once, and finishes in the line view.
 mon_setup running:2 yes 0 no no
 mon_run --chart test-monmock -i 1
 mon_assert 0 "no chart sample line" "--chart on an image without the stats line says it falls back"
 mon_assert 0 "shim-sample" "... and shows the sample it did get"
 
-# A broken sampler explains itself inside the container; a frame must not
-# swallow that into an empty chart, and the loop must not spin on it.
 mon_setup running:5 yes 2
 mon_run --chart test-monmock -i 1
 mon_assert 1 "sampler exited with code 2" "--chart stops and fails when the sampler exits non-zero"
 
-# '--raw' streams flows and has no sample to chart, so the pair is refused
-# rather than quietly dropping one of the two modes.
 mon_setup running:2 yes 0
 mon_run --raw --chart
 mon_assert 1 "needs cycle mode" "--raw --chart is refused with an explanation"
 
-# '--no-chart' is the escape hatch back to the log-friendly view, and it must not
-# change what runs in the container either.
 mon_setup running:2 yes 0
 mon_run --no-chart test-monmock -i 1
 mon_assert 0 "shim-sample" "--no-chart keeps the line view"
@@ -2520,13 +2283,6 @@ if should_run_section "monitor"; then
 echo ""
 echo -e "${YELLOW}=== SECTION 17: The 'monitor' command (real container) ===${NC}"
 
-# The mock above cannot prove that the capture started inside the container is
-# really stopped with us, nor that a raw monitor notices a container that went
-# away — both are properties of the running pair. These two checks need the
-# 'pia' image built with tshark and the helper, and a helper that stops on its
-# own after a duration (older images capture until killed, which is exactly what
-# is being tested, so they cannot test it). Elsewhere the section reports a skip
-# rather than a failure, because the CLI behaviour is covered above.
 MON_LIVE="pia-test-mon-live-$$"
 MON_LIVE_DIR="/tmp/pia-test-monlive-$$"
 register_test_container "$MON_LIVE"
@@ -2537,33 +2293,14 @@ if docker run -d --name "$MON_LIVE" -l com.docker.compose.project=pia pia sleep 
         && docker exec "$MON_LIVE" sh -c 'command -v pia-monitor > /dev/null 2>&1 && command -v tshark > /dev/null 2>&1' \
         && timeout 4 docker exec "$MON_LIVE" pia-monitor raw 1 > /dev/null 2>&1; then
 
-# sampler_left — is anything still capturing inside the container? pgrep is
-# called directly, not through 'sh -c': a shell whose command line contains the
-# pattern would match itself.
 mon_live_sampler_left() {
     docker exec "$MON_LIVE" pgrep -f 'pia-monitor|tshark -Q' > /dev/null 2>&1
 }
 
-# mon_live_zombies — how many killed-but-unreaped captures are left behind.
-# pgrep cannot see them (a zombie has no command line), so this reads 'ps'.
-# PID 1 of the agent image is 'sleep infinity', which never reaps: an
-# interrupted helper that did not wait for its tshark would leave one of these
-# per interrupted monitor, inflating the 'pids' column of every later sample.
 mon_live_zombies() {
     docker exec "$MON_LIVE" ps -eo stat=,comm= | awk '$1 ~ /^Z/ && $2 ~ /tshark/ { n++ } END { print n + 0 }'
 }
 
-# mon_live_stop PID — stop a running monitor and wait for it to be gone.
-# SIGTERM, not SIGINT: a background job of a non-interactive shell inherits
-# SIGINT ignored, and an ignored signal cannot be trapped — which is why this
-# uses the TERM handler (the same one Ctrl-C reaches, a foreground monitor
-# having SIGINT unignored). Its handler cannot run before the in-flight
-# 'docker exec' returns, so waiting for the process is what "it stopped" means;
-# the chunk length bounds that, so the patience here is two default chunks plus
-# docker overhead — long enough to be a real deadline, short enough that a
-# regression shows up as a failure of this section rather than a stalled run.
-# Exit is read from 'ps', not 'kill -0', because an exited child that is not
-# reaped yet still answers 'kill -0'.
 mon_live_stop() {
     local pid="$1" i stat
     kill -TERM "$pid" 2>/dev/null || true
@@ -2598,11 +2335,6 @@ fi
 
 # --- the helper's own stop path reaps the capture --------------------------
 
-# This is exactly what 'pia monitor' does on its way out ('pkill -f
-# pia-monitor'), driven directly so no timing can hide a regression: without
-# the reap in the helper's signal handler, every interrupted capture leaves one
-# zombie tshark behind (PID 1 of this image is 'sleep infinity', which never
-# reaps), and they accumulate for the life of the container.
 docker exec -d "$MON_LIVE" pia-monitor raw 20 > /dev/null 2>&1
 sleep 2
 docker exec "$MON_LIVE" pkill -f 'pia-monitor' > /dev/null 2>&1
@@ -2623,15 +2355,11 @@ fi
 
 # --- the monitor ends by itself when the container stops ---------------------
 
-# Raw mode runs 'docker exec' in chunks, so the loop notices a vanished
-# container within one chunk instead of hanging.
 bash "$AGENTS" monitor "$MON_LIVE" --raw < /dev/null > "$MON_LIVE_DIR/gone.log" 2>&1 &
 MON_LIVE_PID=$!
 sleep 2
 docker stop "$MON_LIVE" > /dev/null 2>&1
 
-# The monitor notices within one chunk (5s by default), so two chunks of
-# patience is a real deadline rather than an open-ended wait.
 for _ in $(seq 1 24); do
     kill -0 "$MON_LIVE_PID" 2>/dev/null || break
     sleep 0.5
@@ -2650,7 +2378,6 @@ else
     PASS=$((PASS + 1))
 fi
 
-# And it says so, instead of failing silently.
 TOTAL=$((TOTAL + 1))
 if grep -qE "no longer running|sampler exited" "$MON_LIVE_DIR/gone.log"; then
     echo -e "  ${GREEN}PASS${NC}: monitor --raw reports why it ended"
@@ -2731,20 +2458,17 @@ exit 0
 SHIM
 chmod +x "$URL_SHIM_DIR/docker"
 
-# url_setup STATE HELPER — configure the mock for one scenario.
 url_setup() {
     printf '%s' "$1" > "$URL_SHIM_DIR/state"
     printf '%s' "$2" > "$URL_SHIM_DIR/helper"
     : > "$URL_SHIM_DIR/calls"
 }
 
-# url_run [ARGS...] — run 'urls' against the mock; sets URL_RC and URL_OUT.
 url_run() {
     URL_RC=0
     URL_OUT=$(PATH="$URL_SHIM_DIR:$PATH" timeout 5 bash "$AGENTS" urls "$@" < /dev/null 2>&1) || URL_RC=$?
 }
 
-# url_assert EXIT_CODE PHRASE DESCRIPTION
 url_assert() {
     local want_rc="$1" want_text="$2" description="$3"
     TOTAL=$((TOTAL + 1))
@@ -2757,7 +2481,6 @@ url_assert() {
     fi
 }
 
-# url_assert_calls PATTERN DESCRIPTION
 url_assert_calls() {
     local pattern="$1" description="$2"
     TOTAL=$((TOTAL + 1))
@@ -2806,10 +2529,6 @@ if should_run_section "urls"; then
 echo ""
 echo -e "${YELLOW}=== SECTION 20: The 'urls' command (real container) ===${NC}"
 
-# The entrypoint of an IDLE container (no command) starts the destination
-# logger; a container run with a command must not get one. This section needs
-# the 'pia' image built with tshark and the current entrypoint — elsewhere it
-# reports a skip.
 URL_LIVE="pia-test-urllive-$$"
 register_test_container "$URL_LIVE"
 docker rm -f "$URL_LIVE" > /dev/null 2>&1 || true
@@ -2833,11 +2552,6 @@ else
 fi
 
 # --- a real request shows up in 'pia urls' ---------------------------------
-# HTTPS: only the SNI hostname is visible, and that is what must be listed.
-# The logger's tshark needs a moment after container start to attach to the
-# interface, and requests inside that window are legitimately lost — so
-# repeat the request until one lands in the log, then assert on the history.
-# Stopping at the first captured request also keeps the hit count at x1.
 url_live_requested=no
 for _ in $(seq 1 10); do
     if docker exec "$URL_LIVE" sh -c 'curl -sI --max-time 10 https://pi.dev > /dev/null 2>&1 || wget -q --timeout=10 -O /dev/null https://pi.dev 2>/dev/null'; then

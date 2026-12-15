@@ -64,8 +64,6 @@ def _shutdown(server: http.server.HTTPServer, signum: int, frame: object) -> Non
 # ---------------------------------------------------------------------------
 
 
-# Belt-and-braces against the UI's attribute/JS interpolation of task data:
-# due dates are dates, not free-form strings.
 _DUE_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
 
 
@@ -87,9 +85,6 @@ def _field_type_error(body: dict) -> str | None:
         try:
             datetime.strptime(body["due_date"], "%Y-%m-%d")
         except ValueError:
-            # The regex only proves the shape — 2030-02-30/2030-13-01 would
-            # otherwise be stored and render as "Invalid Date" (or silently
-            # roll) in the UI.
             return "due_date must be a YYYY-MM-DD string or null"
     if "tags" in body and (
         not isinstance(body["tags"], list) or not all(isinstance(t, str) for t in body["tags"])
@@ -121,7 +116,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         except ValueError:
             return None, "invalid Content-Length header"
         if content_length < 0:
-            # A negative length would make rfile.read() read until EOF.
             return None, "invalid Content-Length header"
         raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
         try:
@@ -137,7 +131,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         project = params.get("project", [None])[0]
         status = params.get("status", [None])[0]
         if project is not None and not valid_project_name(project):
-            # A malformed filter must not scan outside TASKS_DIR.
             _log("GET", self.path, 400, self.client_address[0])
             self._send_json(400, {"error": "invalid project filter"})
             return
@@ -206,9 +199,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 description=body.get("description", ""),
             )
         except ValueError as exc:
-            # A project name that the volume occupies with a non-directory
-            # (raised by _ensure_project_dir) — same 400 shape as the
-            # invalid-name checks above.
             _log("POST", self.path, 400, self.client_address[0])
             self._send_json(400, {"error": str(exc)})
             return
@@ -241,8 +231,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"error": type_error})
             return
 
-        # Reject project values that could escape TASKS_DIR; empty/non-string
-        # values keep the documented partial-update ignore semantics.
         new_project = body.get("project")
         if new_project is not None and (not isinstance(new_project, str) or new_project.strip()):
             if not valid_project_name(new_project):
@@ -253,7 +241,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         try:
             task = update_task(task_id, body)
         except ValueError as exc:
-            # Move target occupied by a non-directory on the volume.
             _log("PATCH", self.path, 400, self.client_address[0])
             self._send_json(400, {"error": str(exc)})
             return
@@ -331,8 +318,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             with open(ui_path, "rb") as f:
                 content = f.read()
         except OSError:
-            # Missing file, a directory (e.g. "/css/"), or unreadable entry —
-            # all answered like a missing file, never as a crashed connection.
             _log("GET", self.path, 404, self.client_address[0])
             self._send_json(404, {"error": "file not found"})
             return
@@ -362,7 +347,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     def _handle_head(self, path: str) -> None:
         """Handle HEAD — mirror the status GET would return, without a body."""
         if path == "/tasks":
-            # Mirror GET's 400 for an unsafe project filter, not just 200.
             project = parse_qs(urlparse(self.path).query).get("project", [None])[0]
             bad_filter = project is not None and not valid_project_name(project)
             status, ct = (400 if bad_filter else 200), "application/json"
@@ -376,7 +360,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             status, ct = self._static_status(path.lstrip("/")), "application/javascript"
         elif _TASK_ID_RE.match(path):
             m = _TASK_ID_RE.match(path)
-            found = get_task(int(m.group(1))) is not None  # type: ignore[union-attr]
+            found = get_task(int(m.group(1))) is not None
             status, ct = (200 if found else 404), "application/json"
         else:
             status, ct = 404, ""
@@ -409,7 +393,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             case "HEAD":
                 self._handle_head(path)
             case "GET":
-                # Handlers log the real status once the response is known.
                 match path:
                     case "/tasks":
                         self._handle_tasks_list(params)
@@ -483,11 +466,11 @@ _TASK_ID_RE = re.compile(r"^/tasks/(\d+)$")
 # Main
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     init_tasks_dir()
 
     server = http.server.ThreadingHTTPServer((BIND_HOST, PORT), ProxyHandler)
-    server.daemon_threads = True  # in-flight requests must not block shutdown
+    server.daemon_threads = True
     logger.info("Tasks server listening on %s:%d", BIND_HOST, PORT)
     logger.info("  GET    /tasks              — list tasks")
     logger.info("  GET    /tasks/{id}         — get a task")

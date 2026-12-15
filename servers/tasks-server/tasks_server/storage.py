@@ -20,11 +20,6 @@ from datetime import datetime, timezone
 
 from . import config
 
-# ---------------------------------------------------------------------------
-# Status/priority vocabularies — single source of truth for the HTTP layer,
-# which rejects unknown values; reads stay lenient (hand-edited files fall
-# back via update_task).
-# ---------------------------------------------------------------------------
 
 VALID_STATUSES: frozenset[str] = frozenset({"open", "in-progress", "on-hold", "done", "closed"})
 
@@ -34,7 +29,6 @@ VALID_PRIORITIES: frozenset[str] = frozenset({"low", "medium", "high"})
 # Project-name safety
 # ---------------------------------------------------------------------------
 
-# One path segment: a separator would escape TASKS_DIR, a leading dot reaches hidden entries like .counter.json.
 _PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]*\Z")
 
 
@@ -108,9 +102,7 @@ def _parse_value(raw: str) -> str | int | float | bool | list[str] | None:
         return float(raw)
     except ValueError:
         pass
-    # Must precede the bare-CSV branch: a list is itself comma-separated
     if raw.startswith("[") and raw.endswith("]"):
-        # Writer-produced lists are JSON — parse them exactly, escaping and all.
         try:
             parsed = json.loads(raw)
         except ValueError:
@@ -125,9 +117,6 @@ def _parse_value(raw: str) -> str | int | float | bool | list[str] | None:
             item = item.strip().strip('"').strip("'")
             items.append(item)
         return items
-    # Double-quoted strings — writer output is JSON-escaped, so decode with
-    # json first (round-trips \n, \" …); fall back to plain quote-stripping
-    # for hand-written files (e.g. "a"b" which is not valid JSON).
     if raw.startswith('"') and raw.endswith('"'):
         try:
             parsed = json.loads(raw)
@@ -135,10 +124,8 @@ def _parse_value(raw: str) -> str | int | float | bool | list[str] | None:
             parsed = None
         if isinstance(parsed, str):
             return parsed
-    # Strip surrounding quotes (must come before comma check)
     if (raw.startswith('"') and raw.endswith('"')) or (raw.startswith("'") and raw.endswith("'")):
         return raw[1:-1]
-    # Bare CSV array content — only hand-written files carry it, the writer emits JSON
     if ',' in raw:
         items = []
         for item in _split_csv(raw):
@@ -235,8 +222,6 @@ def _filename_from_title(task_id: int, title: str) -> str:
     slug = title.lower().strip()
     slug = re.sub(r"\s+", "-", slug)
     slug = re.sub(r"[^a-z0-9_-]", "", slug)
-    # Clamp: a filesystem path segment caps at 255 bytes — an unclamped
-    # long title would crash the write with ENAMETOOLONG.
     slug = slug[:80].strip("-_")
     if not slug:
         slug = "untitled"
@@ -248,7 +233,7 @@ def _filename_from_title(task_id: int, title: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-_counter_lock = threading.Lock()  # read-modify-write must be atomic under ThreadingHTTPServer
+_counter_lock = threading.Lock()
 
 
 def _read_counter() -> int:
@@ -282,8 +267,6 @@ def _ensure_project_dir(project: str) -> None:
     try:
         os.makedirs(os.path.join(config.TASKS_DIR, project), exist_ok=True)
     except FileExistsError as exc:
-        # ``exist_ok`` only covers the directory-already-exists case; a plain
-        # file with the project's name would drop the connection unlogged.
         raise ValueError(
             f"project name exists as a non-directory: {project!r}"
         ) from exc
@@ -378,9 +361,6 @@ def update_task(task_id: int, updates: dict) -> dict | None:
     known_fields = {"title", "status", "priority", "due_date", "tags", "description", "project"}
     for key, value in updates.items():
         if key == "project":
-            # Partial-update semantics: ignore absent/empty/non-string values;
-            # syntactically invalid names are rejected by _ensure_project_dir
-            # (ValueError → 400 at the HTTP layer).
             if isinstance(value, str) and value.strip():
                 task["project"] = value.strip()
             continue
@@ -389,9 +369,6 @@ def update_task(task_id: int, updates: dict) -> dict | None:
 
     task["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    # A hand-edited file may be missing frontmatter keys — backfill instead
-    # of crashing the handler with a KeyError (nothing here is guaranteed
-    # beyond what parse_frontmatter found).
     if not isinstance(task.get("id"), int):
         task["id"] = task_id
     if not isinstance(task.get("title"), str) or not task["title"].strip():
@@ -430,8 +407,6 @@ def update_task(task_id: int, updates: dict) -> dict | None:
         try:
             os.remove(old_path)
         except OSError as exc:
-            # Rename already succeeded; a vanished old file (concurrent
-            # delete) must not fail the update.
             config.logger.warning("could not remove stale task file %s (%s)", old_path, exc)
     task["filename"] = new_fname
 

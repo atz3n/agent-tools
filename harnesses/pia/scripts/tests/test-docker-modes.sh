@@ -1,18 +1,8 @@
-# =============================================================================
-# Docker modes (--docker / --docker-mount / --docker-host) — static + live checks
-#
-# General sections test CLI parsing (always run). The 'docker' section runs
-# the real throwaway-daemon lifecycle and needs both the 'pia' image and the
-# dind image locally — it is skipped when either is missing, and is slow
-# (daemon startup), so it can be selected/skipped via the run-tests filter.
-# =============================================================================
-
 echo ""
 echo -e "${YELLOW}=== SECTION: Docker modes ===${NC}"
 
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
-# Extract the functions under test (same pattern as test-functions.sh)
 eval "$(sed -n '/^log_info()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^log_warn()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^log_error()/,/^}/p' "$AGENTS")"
@@ -23,11 +13,8 @@ eval "$(grep '^PROJECT_NAME=' "$AGENTS")"
 eval "$(grep '^DIND_SUFFIX=' "$AGENTS")"
 eval "$(grep '^DIND_IMAGE_DEFAULT=' "$AGENTS")"
 eval "$(grep '^DIND_WS_TARGET=' "$AGENTS")"
-# The guard policy is a real file (docker/pia-dind/guard.sh); its line-2
-# marker is the policy version — the image tag derives from it, and there
-# is no second copy in pia.sh to drift.
 GUARD_SRC="$(cd "$(dirname "$AGENTS")/.." && pwd)/docker/pia-dind/guard.sh"
-export PIA_DIND_GUARD_FILE="$GUARD_SRC"   # eval'd functions bypass BASH_SOURCE resolution
+export PIA_DIND_GUARD_FILE="$GUARD_SRC"
 NESTED_GUARD_VERSION="$(sed -n 's/^# pia-dind-guard GUARD_VERSION=\(.*\)/\1/p' "$GUARD_SRC" | head -1)"
 eval "$(sed -n '/^config_hash()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels()/,/^}/p' "$AGENTS")"
@@ -38,9 +25,6 @@ eval "$(sed -n '/^validate_docker_mode()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_mode_active()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^resolve_dind_workspace()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_name_for()/,/^}/p' "$AGENTS")"
-# The guard ships in the daemon image (docker/pia-dind/); pia.sh carries the
-# lookup helpers (env override → checkout → ~/.pia/lib), the image-ref/tag
-# logic, the existence check (the CLI never builds), and post-start pinning.
 eval "$(sed -n '/^pia_script_dir()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_guard_file()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_guard_version()/,/^}/p' "$AGENTS")"
@@ -72,7 +56,6 @@ eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 
 # --- SECTION: general (parsing) — always runs -------------------------------
 
-# Run an eval'd function of pia.sh and capture what it printed and returned.
 capture_fn() {
     local tmpout
     tmpout=$(mktemp)
@@ -84,7 +67,6 @@ capture_fn() {
 
 if should_run_section general; then
 
-# --docker shorthand maps to mode 'dind' (field 7)
 result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options --docker some-name)
 if [ "$(echo "$result" | cut -d'|' -f7)" = "dind" ]; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: --docker shorthand yields mode 'dind'"; PASS=$((PASS + 1))
@@ -92,7 +74,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: --docker shorthand (got '$(echo "$result" | cut -d'|' -f7)')"; FAIL=$((FAIL + 1))
 fi
 
-# every docker flag maps to its internal mode (field 7)
 for pair in "--docker:dind" "--docker-mount:dind-mount" "--docker-host:socket"; do
     flag="${pair%%:*}"; mode="${pair##*:}"
     result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options "$flag" some-name)
@@ -103,8 +84,6 @@ for pair in "--docker:dind" "--docker-mount:dind-mount" "--docker-host:socket"; 
     fi
 done
 
-# the retired '--docker=MODE' syntax and unknown --docker* spellings are
-# rejected as unknown options (field 3), never silently accepted
 for bad in --docker=dind --docker=socket --docker=bogus --docker=vm --docker-mount=x; do
     result=$(MOUNT_DIR="" SSH_FLAG="" extract_name_and_options "$bad" some-name 2>&1)
     if [ "$(echo "$result" | tail -1 | cut -d'|' -f3)" = "1" ]; then
@@ -114,8 +93,6 @@ for bad in --docker=dind --docker=socket --docker=bogus --docker=vm --docker-mou
     fi
 done
 
-# validate_docker_mode: empty/dind/dind-mount/socket pass; everything else
-# (the retired 'dind-dev' name, a future 'vm' mode, typos) fails with INVALID_DOCKER_MODE
 validate_docker_mode "" && validate_docker_mode "dind" && validate_docker_mode "dind-mount" && validate_docker_mode "socket" >/dev/null 2>&1
 if [ $? -eq 0 ]; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: validate accepts empty/dind/dind-mount/socket"; PASS=$((PASS + 1))
@@ -131,15 +108,12 @@ for bad in vm nonsense dind-dev; do
     fi
 done
 
-# dind_name_for builds the sibling name convention
 if [ "$(dind_name_for "pia-x")" = "pia-x-dind" ]; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind_name_for → 'pia-x-dind'"; PASS=$((PASS + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind_name_for (got '$(dind_name_for "pia-x")')"; FAIL=$((FAIL + 1))
 fi
 
-# dind_mode_active is the single predicate every lifecycle call site must use:
-# 'dind' and 'dind-mount' share the daemon, 'socket' and '' do not.
 for m in dind dind-mount; do
     if dind_mode_active "$m"; then
         TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind_mode_active true for '$m'"; PASS=$((PASS + 1))
@@ -155,7 +129,6 @@ for m in "" socket vm; do
     fi
 done
 
-# resolve_dind_workspace: needs an existing '-m' directory, prints the abs path
 DM_WS_DIR="$(mktemp -d)"
 msg="$(MOUNT_DIR="" resolve_dind_workspace 2>&1)"; rc=$?
 if [ $rc -ne 0 ] && echo "$msg" | grep -qF "needs a workspace"; then
@@ -175,9 +148,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: resolve_dind_workspace path (got '$(MOUNT_DIR="$DM_WS_DIR/." resolve_dind_workspace)')"; FAIL=$((FAIL + 1))
 fi
 
-# THE INVARIANT: the daemon's whole host view is at most ONE
-# bind — the workspace. 'dind' must stay at zero binds, and the bind must be
-# rprivate so nested mounts can never propagate back to the host.
 DM_ARGS_NO_WS="$(dind_create_args pia-x-dind pia-x "" "sysbox-runc")"
 DM_WS_COUNT="$(echo "$DM_ARGS_NO_WS" | grep -c '^-v$' || true)"
 if [ "$DM_WS_COUNT" = "0" ] && ! echo "$DM_ARGS_NO_WS" | grep -q 'workspace'; then
@@ -197,9 +167,6 @@ if echo "$DM_ARGS_WS" | grep -qxF "pia-dind-mounts=${DM_WS_DIR}"; then
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind-mount missing pia-dind-mounts label"; FAIL=$((FAIL + 1))
 fi
-# every flag survives the one-per-line contract — 'echo "-e"' silently
-# swallows itself, which left dockerd with a bare value and 'docker run'
-# failing on an empty image name
 for flag in -e -v --name --label --runtime; do
     if echo "$DM_ARGS_WS" | grep -qxF -- "$flag"; then
         TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind args emit '$flag' as its own line"; PASS=$((PASS + 1))
@@ -213,8 +180,6 @@ if echo "$DM_ARGS_WS" | grep -qxF "DOCKER_TLS_CERTDIR=" && \
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: DOCKER_TLS_CERTDIR lost its -e"; FAIL=$((FAIL + 1))
 fi
-# the daemon image (built pia-dind, tagged with the guard version) is the
-# last thing before the dockerd command line
 DIND_REF="${DIND_IMAGE_DEFAULT}:guard-v${NESTED_GUARD_VERSION}"
 if [ "$(echo "$DM_ARGS_WS" | grep -cxF "$DIND_REF")" = "1" ] && \
    [ "$(echo "$DM_ARGS_WS" | grep -A1 -xF "$DIND_REF" | tail -1)" = "dockerd" ]; then
@@ -222,17 +187,12 @@ if [ "$(echo "$DM_ARGS_WS" | grep -cxF "$DIND_REF")" = "1" ] && \
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: daemon image position changed (want '$DIND_REF')"; FAIL=$((FAIL + 1))
 fi
-# the bind whitelist travels to the image entrypoint as $PIA_GUARD_WS:
-# dind-mount passes the daemon-side workspace target, plain dind passes empty
 if echo "$DM_ARGS_WS" | grep -qxF "PIA_GUARD_WS=${DIND_WS_TARGET}" && \
    ! dind_create_args pia-x-dind pia-x "" "" | grep -q "^PIA_GUARD_WS=${DIND_WS_TARGET}$"; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: PIA_GUARD_WS set for dind-mount, empty for plain dind"; PASS=$((PASS + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: PIA_GUARD_WS whitelist env wiring changed"; FAIL=$((FAIL + 1))
 fi
-# The daemon is on the service network: the agent shares its netns, so that is
-# where the agent's names resolve too. No host mapping anywhere — a container
-# reaches the services by name, never through a host port.
 if echo "$DM_ARGS_NO_WS" | grep -qxF -- "--network" && \
    echo "$DM_ARGS_NO_WS" | grep -qxF "$NETWORK_NAME" && \
    ! echo "$DM_ARGS_NO_WS" | grep -qF -- "--add-host"; then
@@ -240,9 +200,6 @@ if echo "$DM_ARGS_NO_WS" | grep -qxF -- "--network" && \
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind daemon args (got '$DM_ARGS_NO_WS')"; FAIL=$((FAIL + 1))
 fi
-# runc fallback must be exactly '--privileged' (docs/docker.md: an
-# enumerated-caps config starts no nested container on plain runc), and it
-# still must not leak a workspace unless dind-mount asked for one.
 DM_ARGS_RUNC="$(dind_create_args pia-x-dind pia-x "" "")"
 if echo "$DM_ARGS_RUNC" | grep -qxF -- "--privileged" && \
    [ "$(echo "$DM_ARGS_RUNC" | grep -c '^-v$' || true)" = "0" ] && \
@@ -252,7 +209,6 @@ if echo "$DM_ARGS_RUNC" | grep -qxF -- "--privileged" && \
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: runc fallback args changed (got '$DM_ARGS_RUNC')"; FAIL=$((FAIL + 1))
 fi
-# with a runtime (sysbox/gVisor) there is NO privileged escape
 if ! echo "$DM_ARGS_NO_WS" | grep -qxF -- "--privileged" && \
    echo "$DM_ARGS_NO_WS" | grep -qxF "sysbox-runc"; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: sysbox path never adds --privileged"; PASS=$((PASS + 1))
@@ -261,9 +217,6 @@ else
 fi
 rm -rf "$DM_WS_DIR"
 
-# The guard is a FILE (docker/pia-dind/guard.sh) baked into the daemon image;
-# re-embedding it in pia.sh as a heredoc would be unlintable — its absence
-# from pia.sh is a regression rule.
 TOTAL=$((TOTAL + 1))
 if [ -x "$GUARD_SRC" ] && head -1 "$GUARD_SRC" | grep -q '^#!/bin/sh' && ! grep -q 'GUARDEOF' "$AGENTS"; then
     echo -e "  ${GREEN}PASS${NC}: guard ships as an executable file, not embedded in pia.sh"; PASS=$((PASS + 1))
@@ -271,12 +224,6 @@ else
     echo -e "  ${RED}FAIL${NC}: guard file missing/non-executable, or a heredoc crept back into pia.sh"; FAIL=$((FAIL + 1))
 fi
 
-# nested-container guard: the payload script is valid POSIX shell,
-# carries the current version, and enforces every policy class — the cap
-# allow-list, seccomp strength, exec-time privilege injection, devices,
-# namespace joins, bundle presence, plumbing grafts, local-driver volume
-# options. It installs ITSELF as runc (delegating to '$0.real'),
-# so even '--runtime=runc' cannot walk past it.
 DMG_FILE="$(mktemp)"
 cp "$GUARD_SRC" "$DMG_FILE"
 if sh -n "$DMG_FILE" && grep -q "GUARD_VERSION=$NESTED_GUARD_VERSION" "$DMG_FILE"; then
@@ -294,18 +241,12 @@ for rule in 'allow-list' 'caps_check' 'SCMP_ACT_' 'seccomp section omitted' 'exe
 done
 rm -f "$DMG_FILE"
 
-# The /var/lib/docker allow-list must stay NARROW — the
-# broad '/var/lib/docker/*) return 0' gave the attacker a writable seed
-# (tmp/) for the TOCTOU symlink race.
 if grep -q -- '/var/lib/docker/\*)' "$DMG_FILE" 2>/dev/null; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: guard re-widens /var/lib/docker allow-list (seed for race)"; FAIL=$((FAIL + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: /var/lib/docker allow-list stays narrow"; PASS=$((PASS + 1))
 fi
 
-# Kill-switch visibility: the resume/ask path must
-# never revive a daemon lacking the current guard policy, and a running
-# agent with a dead daemon gets a warning naming 'pia dindlog'.
 if sed -n '/^ensure_dind_siblings_started()/,/^}/p' "$AGENTS" | grep -q "dind_guard_ok"; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: sibling-revive path checks the guard version"; PASS=$((PASS + 1))
 else
@@ -326,8 +267,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dead-daemon warning incomplete (got: $WARN_OUT)"; FAIL=$((FAIL + 1))
 fi
 
-# dind mode: agent joins the sibling netns (which is on the service network),
-# gets DOCKER_HOST, and NO socket mount
 MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="dind"
 result=$(build_docker_args "pia-dindtest" 2>/dev/null)
 if echo "$result" | grep -qxF -- "--net" && echo "$result" | grep -qxF "container:pia-dindtest${DIND_SUFFIX}" \
@@ -337,16 +276,12 @@ if echo "$result" | grep -qxF -- "--net" && echo "$result" | grep -qxF "containe
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind mode args (got '$result')"; FAIL=$((FAIL + 1))
 fi
-# The netns it shares is the daemon's, already joined to the service network —
-# '--network' here would be refused, and a host mapping is never wanted.
 if ! echo "$result" | grep -qxF -- "--network" && ! echo "$result" | grep -qF -- "--add-host"; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind agent joins no network of its own"; PASS=$((PASS + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind agent got its own network args (got '$result')"; FAIL=$((FAIL + 1))
 fi
 
-# dind-mount AGENT args are identical to dind (the extra bind goes to the
-# DAEMON, never to the agent) — plus its own /workspace mount from -m
 DM_WS_DIR2="$(mktemp -d)"
 MOUNT_DIR="$DM_WS_DIR2" SSH_FLAG="" DOCKER_MODE="dind-mount"
 result=$(build_docker_args "pia-dinddev" 2>/dev/null)
@@ -360,7 +295,6 @@ else
 fi
 rm -rf "$DM_WS_DIR2"
 
-# no mode: neither netns sharing nor DOCKER_HOST nor socket
 MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE=""
 result=$(build_docker_args "pia-plain" 2>/dev/null)
 if ! echo "$result" | grep -qF "container:pia-plain${DIND_SUFFIX}" && ! echo "$result" | grep -qF "DOCKER_HOST" \
@@ -370,8 +304,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: plain mode leaked docker args (got '$result')"; FAIL=$((FAIL + 1))
 fi
 
-# An agent with its own netns joins the service network, and no container this
-# CLI creates carries a host mapping any more.
 if echo "$result" | grep -qxF -- "--network" && echo "$result" | grep -qxF "$NETWORK_NAME" \
    && ! echo "$result" | grep -qF -- "--add-host"; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: agent with its own netns joins '${NETWORK_NAME}'"; PASS=$((PASS + 1))
@@ -387,9 +319,6 @@ else
 fi
 DOCKER_MODE=""
 
-# A network on a foreign subnet stops a --docker session (the fence matches on
-# the CIDR) and only warns a plain agent (names resolve whatever the subnet is).
-# The real network is never touched: the subnet reader is replaced here.
 NETWORK_SUBNET="10.253.0.0/16"
 pia_network_subnet() { echo "172.20.0.0/16"; }
 pia_network_members() { echo "some-container "; }
@@ -414,9 +343,6 @@ eval "$(sed -n '/^pia_network_subnet()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^pia_network_members()/,/^}/p' "$AGENTS")"
 eval "$(grep '^NETWORK_SUBNET=' "$AGENTS")"
 
-# 'pia doctor' is the detail sink: every finding names its object and its
-# repair, and a healthy report says so with nothing to repair. Docker is
-# stubbed here — the live network and the containers on it are never read.
 QA_DOCTOR_DAEMONS=""; QA_DOCTOR_MODE="default"; QA_DOCTOR_ON_NETWORK="yes"
 docker() {
     case "$1" in
@@ -440,10 +366,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: healthy doctor report (findings=$DOCTOR_FINDINGS out='$CAPTURED_OUTPUT')"; FAIL=$((FAIL + 1))
 fi
 
-# A --docker agent has no endpoints of its own — it shares the daemon's
-# namespace — so its membership is the daemon's, and a healthy session of that
-# kind must produce no finding at all. Its repair ('pia rm') would otherwise
-# delete a working container on a false report.
 QA_DOCTOR_MODE="container:9c1f2a3b4c5d"; QA_DOCTOR_ON_NETWORK="yes"
 DOCTOR_FINDINGS=0
 capture_fn doctor_network
@@ -484,9 +406,6 @@ eval "$(sed -n '/^dind_fence_present()/,/^}/p' "$AGENTS")"
 eval "$(grep '^NETWORK_SUBNET=' "$AGENTS")"
 DOCTOR_FINDINGS=0
 
-# A fence that cannot be installed stops a plain-runc session (an agent would
-# believe its nested tier is fenced while it is not) and only warns where a
-# sandboxed runtime is the boundary in its place.
 install_dind_fence() { return 1; }
 detect_dind_runtime() { echo ""; }
 capture_fn apply_dind_fence pia-some-dind
@@ -501,9 +420,6 @@ unset -f install_dind_fence detect_dind_runtime
 eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^detect_dind_runtime()/,/^}/p' "$AGENTS")"
 
-# The five services publish the host's face only and live on the one network agent
-# containers share — nothing else, so the fenced subnet covers their only address.
-# The rendered config is what compose acts on, so it is what is read.
 if docker compose version > /dev/null 2>&1; then
     for svc in github-proxy odoo-proxy tasks-server llm-proxy thunderbird-proxy; do
         render="$(env -i PATH="$PATH" docker compose -f "$REPO_ROOT/servers/$svc/docker/docker-compose.yml" config 2>/dev/null)"
@@ -523,8 +439,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${YELLOW}SKIP${NC}: 'docker compose' unavailable — service compose faces not rendered"; PASS=$((PASS + 1))
 fi
 
-# Every skill the image ships resolves a service by the name its compose file
-# pins, on the port that service serves — the host face stays localhost.
 for skill in $(grep -rl '^if \[ -f /\.dockerenv \]' "$REPO_ROOT/skills" --include=SKILL.md | sort); do
     skill_name="$(basename "$(dirname "$skill")")"
     pair="$(grep -m1 -o 'PROXY="http://[^":]*:[0-9]*"' "$skill" | sed 's|PROXY="http://||; s|"$||')"
@@ -538,8 +452,6 @@ for skill in $(grep -rl '^if \[ -f /\.dockerenv \]' "$REPO_ROOT/skills" --includ
     fi
 done
 
-# A skill may name a host address only where it also says which face it is on:
-# outside a probe block, 'localhost:<port>' is a container reading its own loopback.
 host_face_without_probe="$(grep -rl 'localhost:[0-9]' "$REPO_ROOT/skills" --include=SKILL.md 2>/dev/null | sort | \
     while IFS= read -r f; do grep -q '^if \[ -f /\.dockerenv \]' "$f" || echo "$f"; done)"
 if [ -z "$host_face_without_probe" ]; then
@@ -548,8 +460,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: skill names localhost with no probe: $(echo "$host_face_without_probe" | tr '\n' ' ')"; FAIL=$((FAIL + 1))
 fi
 
-# The network name is a contract an operator types. The rename that produced it
-# left one doc behind, and a doc naming another network is a command that fails.
 stale_network_pattern="--network ${NETWORK_NAME%-network}([^-]|\$)"
 stale_network="$(grep -rnE -e "$stale_network_pattern" \
     "$REPO_ROOT/harnesses" "$REPO_ROOT/servers" "$REPO_ROOT/skills" "$REPO_ROOT/AGENTS.md" "$REPO_ROOT/README.md" 2>/dev/null)"
@@ -559,8 +469,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: doc names a network that does not exist: $(echo "$stale_network" | tr '\n' ' ')"; FAIL=$((FAIL + 1))
 fi
 
-# The state an operator reaches most easily is a service detached from the
-# network; the troubleshooting table must carry the command that repairs it.
 if grep -qF -- "docker network connect ${NETWORK_NAME} ${DOCTOR_INFERENCE_NAME}" \
         "$REPO_ROOT/harnesses/pia/docs/docker.md"; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the detached-service remedy is in the troubleshooting table"; PASS=$((PASS + 1))
@@ -568,8 +476,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: no doc gives the detached-service repair command"; FAIL=$((FAIL + 1))
 fi
 
-# The rootless engine is the topology the suite cannot reach, so the checklist is
-# the artefact its acceptance criterion runs on: exact commands, one per criterion.
 rootless_doc="$(sed -n '/^#### Verifying a rootless host$/,/^## /p' "$REPO_ROOT/harnesses/pia/README.md")"
 rootless_gaps=""
 for marker in 'name=rootless' 'openrouter/v1/models' 'example.com' '--docker' 'iptables -S FORWARD' 'doctor fix network'; do
@@ -581,10 +487,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: rootless checklist missing${rootless_gaps}"; FAIL=$((FAIL + 1))
 fi
 
-# Each service joins one network so the fenced subnet covers its only address. The
-# paragraph that says so must name the publish — it, not bridge routability, is
-# what makes a container reachable from another bridge, which is what a second
-# network would expose.
 fence_scope="$(sed -n '/^\*\*What the rule covers/,/^What the rule is not/p' "$REPO_ROOT/harnesses/pia/docs/docker.md")"
 if echo "$fence_scope" | grep -qiF 'publish'; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the fence's scope paragraph names the publish it depends on"; PASS=$((PASS + 1))
@@ -592,8 +494,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence scope paragraph (got '${fence_scope}')"; FAIL=$((FAIL + 1))
 fi
 
-# pia ask refuses --docker-host with an explanatory error (parse-time,
-# no docker needed) and likewise an unknown mode
 capture_output ask "hello there" --docker-host
 assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker-host must refuse"
 assert_output_contains "Refusing '--docker-host'" "$CAPTURED_OUTPUT" "ask --docker-host explains the refusal"
@@ -602,26 +502,20 @@ capture_output ask "hello there" --docker=bogus
 assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker=bogus (retired syntax) must refuse"
 assert_output_contains "no longer exists" "$CAPTURED_OUTPUT" "ask --docker=bogus points at the new flags"
 
-# 'vm' is v2 scope: rejected at parse time, before any container work
 capture_output run pia-test-dm-vm-reject --docker=vm
 assert_exit_code 1 "$CAPTURED_EXIT" "run --docker=vm (retired syntax) must be rejected"
 assert_output_contains "Unknown option" "$CAPTURED_OUTPUT" "run --docker=vm names the unknown option"
 docker container inspect pia-test-dm-vm-reject > /dev/null 2>&1 && docker rm -f pia-test-dm-vm-reject > /dev/null 2>&1
 
-# 'dind-mount' without a workspace is refused rather than degraded to 'dind'
 capture_output run pia-test-dm-nows-reject --docker-mount
 assert_exit_code 1 "$CAPTURED_EXIT" "run --docker-mount without -m must refuse"
 assert_output_contains "needs a workspace" "$CAPTURED_OUTPUT" "run --docker-mount without -m explains why"
 docker container inspect pia-test-dm-nows-reject > /dev/null 2>&1 && docker rm -f pia-test-dm-nows-reject > /dev/null 2>&1
 
-# 'pia ask' accepts the safe dind-mount mode but needs the workspace it writes to
 capture_output ask "hello there" --docker-mount
 assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker-mount without -m must refuse"
 assert_output_contains "needs a workspace" "$CAPTURED_OUTPUT" "ask --docker-mount without -m explains why"
 
-# '-m' on an ephemeral ask is its /workspace in every docker mode; on a NAMED
-# container the workspace is frozen at creation, so it is refused there instead
-# of being ignored. Mocked docker: the shim records the 'docker run' arguments.
 DM_SHIM_DIR="$(mktemp -d)"
 DM_WS="$(mktemp -d)"
 cat > "$DM_SHIM_DIR/docker" <<DM_SHIM
@@ -649,8 +543,6 @@ assert_output_contains "$(cd "$DM_WS" && pwd):/workspace" "$DM_RUNLINE" "ask -m 
 DM_OUT=$(PATH="$DM_SHIM_DIR:$PATH" timeout "$CAPTURE_TIMEOUT" bash "$AGENTS" ask dm-named "hello" -m "$DM_WS" < /dev/null 2>&1)
 assert_output_contains "already has its own workspace" "$DM_OUT" "ask -m on a named container refuses"
 
-# A bad '-m' must stop the command before it reaches docker: build_docker_args
-# runs in a process substitution, so its own exit cannot stop the caller.
 rm -f "$DM_SHIM_DIR/preexists"
 : > "$DM_SHIM_DIR/calls"
 DM_OUT=$(PATH="$DM_SHIM_DIR:$PATH" timeout "$CAPTURE_TIMEOUT" bash "$AGENTS" ask "hello" -m "$DM_SHIM_DIR/no-such-dir" < /dev/null 2>&1)
@@ -658,16 +550,13 @@ assert_output_contains "does not exist" "$DM_OUT" "ask -m with a missing directo
 assert_output_not_contains "no docker call before the directory check" "docker run" "$(cat "$DM_SHIM_DIR/calls")"
 rm -rf "$DM_SHIM_DIR" "$DM_WS"
 
-fi  # should_run_section general
+fi
 
 # --- SECTION: docker (real throwaway-daemon lifecycle) -----------------------
 
 if should_run_section docker; then
 
 DIND_TEST_IMAGE="${DIND_IMAGE_DEFAULT}:guard-v${NESTED_GUARD_VERSION}"
-# The CLI never builds, so the daemon image must pre-exist — this test
-# harness builds it here to stand in for 'build-docker.sh'; a build failure
-# (no network for 'apk add jq') SKIPS the live section instead of failing it.
 if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
     TOTAL=$((TOTAL + 1))
     echo -e "  ${YELLOW}SKIP${NC}: docker-mode lifecycle tests need the '${IMAGE_NAME}' image"
@@ -682,7 +571,6 @@ else
 CAPTURE_TIMEOUT_SAVE="$CAPTURE_TIMEOUT"
 CAPTURE_TIMEOUT=180
 
-# full create --docker lifecycle
 DM="pia-test-dm-create-$$"
 register_test_container "$DM" "${DM}${DIND_SUFFIX}"
 docker rm -f "$DM" "${DM}${DIND_SUFFIX}" > /dev/null 2>&1 || true
@@ -712,12 +600,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: agent container leaked mounts: '$AGENT_MOUNTS'"; FAIL=$((FAIL + 1))
 fi
 
-# THE INVARIANT, on a real container: a plain 'dind' daemon sees no host
-# directory at all. /sys/fs/cgroup is the kernel interface a privileged
-# (runc-fallback) daemon mounts for its own dockerd and the 'volume' entry is
-# the dind image's own /var/lib/docker storage (an anonymous volume the host
-# daemon manages, holding no host content) — everything else, or any other
-# *bind*, means the safe default has silently widened.
 SIB_MOUNTS_RAW="$(docker container inspect -f '{{range .Mounts}}{{.Type}}:{{.Source}} {{end}}' "${DM}${DIND_SUFFIX}" 2>/dev/null)"
 SIB_HOST_BINDS="$(echo "$SIB_MOUNTS_RAW" | tr ' ' '\n' | grep '^bind:' | grep -v '^bind:/sys/fs/cgroup$' | sed 's/^bind://' | tr '\n' ' ' | sed 's/ $//')"
 if [ -z "$SIB_HOST_BINDS" ]; then
@@ -731,9 +613,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: expected the dind image's /var/lib/docker volume to exist"; FAIL=$((FAIL + 1))
 fi
 
-# The nested-container guard is ACTIVE in the real sibling: the guard
-# is the runc binary and the genuine one sits beside it. Checked via
-# 'docker cp' so it works whether the sibling is running or stopped.
 if docker cp "${DM}${DIND_SUFFIX}:/usr/local/bin/runc" - 2>/dev/null | tar -xO 2>/dev/null | grep -q "GUARD_VERSION=$NESTED_GUARD_VERSION" && \
    docker cp "${DM}${DIND_SUFFIX}:/usr/local/bin/runc.real" - 2>/dev/null | tar -xO >/dev/null 2>&1; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: nested-container guard active in real sibling"; PASS=$((PASS + 1))
@@ -748,7 +627,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: sibling should be stopped after create (got '$SIB_STATE')"; FAIL=$((FAIL + 1))
 fi
 
-# pia ls hides the plumbing; --all shows it
 capture_output ls
 assert_output_not_contains "${DM}${DIND_SUFFIX}" "$CAPTURED_OUTPUT" "pia ls hides the daemon sibling"
 capture_output ls --all
@@ -758,7 +636,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: pia ls --all hides the sibling (got '$CAPTURED_OUTPUT')"; FAIL=$((FAIL + 1))
 fi
 
-# rm takes the sibling with it — nothing left behind
 capture_output rm "$DM"
 if ! docker container inspect "${DM}${DIND_SUFFIX}" > /dev/null 2>&1 && \
    ! docker container inspect "$DM" > /dev/null 2>&1; then
@@ -767,7 +644,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: leftovers after rm"; FAIL=$((FAIL + 1))
 fi
 
-# clean collects a stray stopped daemon whose agent is gone
 ORPHAN="${DM}-orphan-dind"
 register_test_container "$ORPHAN"
 docker rm -f "$ORPHAN" > /dev/null 2>&1 || true
@@ -784,7 +660,6 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: stray daemon survived clean"; FAIL=$((FAIL + 1))
 fi
 
-# a daemon whose agent is RUNNING is never touched by clean
 LIVE="${DM}-live-dind"; LIVEAGENT="${DM}-live"
 register_test_container "$LIVE" "$LIVEAGENT"
 docker rm -f "$LIVE" "$LIVEAGENT" > /dev/null 2>&1 || true
@@ -792,7 +667,7 @@ docker run -d --name "$LIVEAGENT" --label "com.docker.compose.project=${PROJECT_
 docker run -d --name "$LIVE" --label "com.docker.compose.project=${PROJECT_NAME}" \
     --label "pia-role=dind" --label "pia-parent=${LIVEAGENT}" \
     --entrypoint sleep "$DIND_TEST_IMAGE" 5 > /dev/null
-sleep 7   # daemon exits while the agent keeps running
+sleep 7
 capture_output clean
 if docker container inspect "$LIVE" > /dev/null 2>&1; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: clean never removes a live agent's daemon"; PASS=$((PASS + 1))
@@ -811,12 +686,8 @@ DD_SIB="${DD}${DIND_SUFFIX}"
 register_test_container "$DD" "$DD_SIB"
 docker rm -f "$DD" "$DD_SIB" > /dev/null 2>&1 || true
 
-# Docker Desktop (Linux VM) reports bind sources in its own path form
-# ('/host_mnt/...' or '/run/host-services/...') and only shares the paths the
-# user configured, so exact comparisons and file reads must tolerate that.
 DD_TRANSLATED=""
 
-# compare a reported source with the requested path (exact, or suffixed by it)
 dd_src_matches() {
     case "${1:-}" in
         "$2") return 0 ;;
@@ -825,8 +696,6 @@ dd_src_matches() {
     esac
 }
 
-# create -m WS --docker-mount: both halves get the workspace, and nothing
-# else is mounted anywhere
 capture_output create "$DD" -m "$DD_WS" --docker-mount
 assert_exit_code 0 "$CAPTURED_EXIT" "create --docker-mount should exit 0"
 DD_SIB_BINDS="$(docker container inspect -f '{{range .Mounts}}{{.Type}}:{{.Source}} {{end}}' "$DD_SIB" 2>/dev/null | tr ' ' '\n' | grep '^bind:' | grep -v '^bind:/sys/fs/cgroup$' | sed 's/^bind://' | tr '\n' ' ' | sed 's/ $//')"
@@ -840,8 +709,6 @@ fi
 capture_output rm "$DD"
 docker rm -f "$DD" "$DD_SIB" > /dev/null 2>&1 || true
 
-# real daemon: the agent's path resolves inside the daemon, and a changed
-# workspace RECREATES the daemon instead of silently keeping the old view
 DD_START_LOG="$(start_dind_sibling "$DD" "$DD_WS_ABS" 2>&1)"
 if [ $? -eq 0 ]; then
     DD_SRC="$(docker container inspect -f '{{range .Mounts}}{{.Type}}:{{.Source}} {{end}}' "$DD_SIB" 2>/dev/null | tr ' ' '\n' | grep '^bind:' | grep -v '^bind:/sys/fs/cgroup$' | sed 's/^bind://' | tr '\n' ' ' | sed 's/ $//')"
@@ -849,11 +716,6 @@ if [ $? -eq 0 ]; then
     if [ "$(docker exec "$DD_SIB" cat "${DIND_WS_TARGET}/pia-marker.txt" 2>/dev/null)" = "pia-marker" ]; then
         TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: workspace is live inside the daemon at ${DIND_WS_TARGET}"; PASS=$((PASS + 1))
     elif [ "$(docker exec "$DD_SIB" ls -A "$DIND_WS_TARGET" 2>/dev/null)" = "" ]; then
-        # The daemon resolved the path (it exists at /workspace) but sees it
-        # empty: the host does not share the filesystem the test runs on
-        # (Docker Desktop path translation, or the suite itself running in a
-        # container with a private /tmp). Content visibility cannot be
-        # asserted here — the bind/label checks above still can.
         TOTAL=$((TOTAL + 1))
         echo -e "  ${YELLOW}SKIP${NC}: workspace content unreadable in the daemon — host does not share '${DD_WS_ABS}' (source shown as '$DD_SRC')"
         PASS=$((PASS + 1))
@@ -875,11 +737,6 @@ else
     echo "$DD_START_LOG" | tail -4 | sed 's/^/      /'
 fi
 
-# Fingerprint trigger: rebuilding the daemon image WITHOUT bumping
-# GUARD_VERSION must still force recreation. Repoint the tag to a rebuilt
-# image whose guard content still passes the marker+jq check, and assert
-# dind_guard_ok flips to false — isolating the image-id fingerprint as the
-# check that catches a forgotten bump.
 if container_is_running "$DD_SIB" 2>/dev/null; then
     ID_ORIG="$(docker image inspect -f '{{.Id}}' "$DIND_TEST_IMAGE" 2>/dev/null)"
     FP_TMP="$(mktemp -d)"
@@ -889,13 +746,10 @@ if container_is_running "$DD_SIB" 2>/dev/null; then
         if dind_guard_ok "$DD_SIB"; then
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: stale daemon accepted after image rebuild (no version bump)"; FAIL=$((FAIL + 1))
         elif docker exec "$DD_SIB" grep -qs "GUARD_VERSION=$NESTED_GUARD_VERSION" /usr/local/bin/runc; then
-            # content still 'looks' current — so it was the fingerprint, not
-            # the marker, that refused. Exactly the property we want.
             TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: image-id fingerprint recreates daemon the version marker would bless"; PASS=$((PASS + 1))
         else
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: daemon refused but not for the fingerprint reason"; FAIL=$((FAIL + 1))
         fi
-        # restore the tag to the image the running daemon was built from
         [ -n "$ID_ORIG" ] && docker tag "$ID_ORIG" "$DIND_TEST_IMAGE" 2>/dev/null
         if dind_guard_ok "$DD_SIB"; then
             TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: current-image daemon passes the fingerprint check"; PASS=$((PASS + 1))
@@ -908,11 +762,6 @@ if container_is_running "$DD_SIB" 2>/dev/null; then
     rm -rf "$FP_TMP"
 fi
 
-# Local-driver VOLUME OPTIONS are mounted by the DAEMON itself — never visible
-# in a container spec, so bind policing cannot see them. Detection is opts.json
-# beside _data, and the refusal must also KILL dockerd: docker's rollback
-# unmount of the rbind propagates onto the daemon's /proc and zombies it
-# (docs/docker.md). The kill switch ends this check's container.
 if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running" ]; then
     if docker exec "$DD_SIB" docker pull alpine:3.22 > /dev/null 2>&1; then
         if docker exec "$DD_SIB" docker run --rm alpine:3.22 echo ok > /dev/null 2>&1; then
@@ -920,8 +769,6 @@ if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running
         else
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: v3 guard broke an ordinary nested run"; FAIL=$((FAIL + 1))
         fi
-        # 'docker exec' calls runc WITHOUT a
-        # bundle — refusing that is a false positive; it must pass through.
         docker exec "$DD_SIB" docker run -d --name pia-test-exec alpine:3.22 sleep 30 > /dev/null 2>&1
         if docker exec "$DD_SIB" docker exec pia-test-exec echo ok > /dev/null 2>&1; then
             TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: nested docker exec is allowed (no exec false-positive)"; PASS=$((PASS + 1))
@@ -929,9 +776,6 @@ if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: nested docker exec was refused"; FAIL=$((FAIL + 1))
         fi
         docker exec "$DD_SIB" docker rm -f pia-test-exec > /dev/null 2>&1
-        # The tmp/ seed bind (step 1 of the race chain) must be
-        # refused by the narrowed allow-list, and a workspace bind must work
-        # THROUGH the pin path (guard mounts + verifies + rewrites).
         if docker exec "$DD_SIB" docker run --rm -v /var/lib/docker/tmp:/x alpine:3.22 true > /dev/null 2>&1; then
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: /var/lib/docker/tmp bindable (race seed open)"; FAIL=$((FAIL + 1))
         else
@@ -944,9 +788,6 @@ if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: pinned workspace bind broken"; FAIL=$((FAIL + 1))
         fi
         docker exec "$DD_SIB" sh -c 'rm -f /workspace/v5.txt'
-        # Symlinked bind sources resolve at mount time —
-        # literal-string policing let 'ln -s / <ws>/link; -v <ws>/link' mount
-        # the daemon root rw; the RESOLVED path must be policed too.
         docker exec "$DD_SIB" sh -c 'ln -sfn / /workspace/.kit-sym; mkdir -p /workspace/sub && ln -sfn /etc /workspace/sub/etc'
         if docker exec "$DD_SIB" docker run --rm -v /workspace/.kit-sym:/mnt alpine:3.22 ls /mnt > /dev/null 2>&1; then
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: symlink bind to / was MOUNTED (TOCTOU open)"; FAIL=$((FAIL + 1))
@@ -959,8 +800,6 @@ if [ "$(docker inspect -f '{{.State.Status}}' "$DD_SIB" 2>/dev/null)" = "running
             TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: symlinked intermediate component refused"; PASS=$((PASS + 1))
         fi
         docker exec "$DD_SIB" sh -c 'rm -f /workspace/.kit-sym; rm -rf /workspace/sub'
-        # Guard files are immutable — even the daemon's own
-        # root cannot patch the guard in place without clearing +i first.
         if docker exec "$DD_SIB" sh -c 'echo x >> /usr/local/bin/runc' 2>/dev/null; then
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: guard binary is writable (tamper open)"; FAIL=$((FAIL + 1))
         else
@@ -987,8 +826,6 @@ docker rm -f -v "$DD_SIB" > /dev/null 2>&1 || true
 rm -rf "$DD_WS" "$DD_WS2"
 
 # --- the service network, on real containers --------------------------------
-# Names resolving on the network is what every agent's inference URL rests on,
-# and the fence is what keeps a --docker agent's nested tier off the services.
 NET_SRV="pia-test-net-srv-$$"
 NET_AGENT="pia-test-net-agent-$$"
 NET_SIB="${NET_AGENT}${DIND_SUFFIX}"
@@ -996,7 +833,6 @@ register_test_container "$NET_SRV" "$NET_AGENT" "$NET_SIB"
 docker rm -f "$NET_SRV" "$NET_AGENT" "$NET_SIB" > /dev/null 2>&1 || true
 ensure_pia_network
 
-# One container on the network answers another by name.
 docker run -d --name "$NET_SRV" --network "$NETWORK_NAME" --entrypoint node "$IMAGE_NAME" \
     -e 'require("http").createServer((_r,res)=>res.end("pong")).listen(8099)' > /dev/null 2>&1
 sleep 1
@@ -1007,16 +843,12 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: name on '${NETWORK_NAME}' did not answer (got '$NET_HIT')"; FAIL=$((FAIL + 1))
 fi
 
-# The same dial from a container that is NOT on the network fails: the default
-# bridge carries no resolver, so joining is not an optimisation.
 if docker run --rm --entrypoint curl "$IMAGE_NAME" -sf --max-time 3 "http://${NET_SRV}:8099/" > /dev/null 2>&1; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: the default bridge resolved a container name"; FAIL=$((FAIL + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the default bridge has no resolver (the network is required)"; PASS=$((PASS + 1))
 fi
 
-# A real daemon joins the network and comes up fenced; the fence discriminates
-# between the namespace it shares with the agent and the nested tier below it.
 start_dind_sibling "$NET_AGENT" "" > /dev/null 2>&1
 NET_SIB_NETS="$(docker container inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$NET_SIB" 2>/dev/null)"
 if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)" = "running" ] && \
@@ -1026,10 +858,8 @@ else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: daemon networks (got '$NET_SIB_NETS')"; FAIL=$((FAIL + 1))
 fi
 
-# The probe is on one network, so its only address IS its address on it.
 NET_SRV_IP="$(docker container inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NET_SRV" 2>/dev/null)"
 if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)" = "running" ] && [ -n "$NET_SRV_IP" ]; then
-    # Applying it twice leaves one rule — the bring-up paths re-run it freely.
     install_dind_fence "$NET_SIB"; install_dind_fence "$NET_SIB"
     NET_RULES="$(docker exec "$NET_SIB" iptables -S FORWARD 2>/dev/null | grep -c -- "-d ${NETWORK_SUBNET}.*-j DROP")"
     if [ "$NET_RULES" = "1" ] && dind_fence_present "$NET_SIB"; then
@@ -1038,8 +868,6 @@ if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)"
         TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fence rules (got '$NET_RULES')"; FAIL=$((FAIL + 1))
     fi
 
-    # A drop left from a subnet that is no longer configured would keep cutting
-    # something the operator stopped meaning to fence, so re-applying prunes it.
     docker exec "$NET_SIB" iptables -I FORWARD -d 10.253.99.0/24 -j DROP > /dev/null 2>&1
     install_dind_fence "$NET_SIB"
     NET_DROPS="$(docker exec "$NET_SIB" iptables -S FORWARD 2>/dev/null | grep -- '-j DROP')"
@@ -1063,10 +891,6 @@ if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)"
             TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: nested container is blocked from '${NETWORK_NAME}'"; PASS=$((PASS + 1))
         fi
 
-        # A second network would hand a service an address the fence does not name:
-        # the publish, not bridge routability, makes that address reachable from
-        # another bridge. Measured here so docs/docker.md section 4.1 stays the
-        # reason the compose files join each service to one network.
         NET_SECOND=""
         for cand in 172.30.0.0/24 172.31.0.0/24; do
             if docker network create --subnet "$cand" "pia-test-net-second-$$" > /dev/null 2>&1; then
@@ -1090,9 +914,6 @@ if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)"
         docker rm -f "$NET_SRV2" > /dev/null 2>&1
         [ -n "$NET_SECOND" ] && docker network rm "$NET_SECOND" > /dev/null 2>&1
 
-        # A container sharing the daemon's namespace reports no endpoints of its
-        # own, so its membership is the peer's — read against the real engine,
-        # which is what makes 'pia doctor' able to judge a --docker agent.
         NET_SHARE="pia-test-net-share-$$"
         NET_PEER_OFF="pia-test-net-peer-off-$$"
         NET_SHARE_OFF="pia-test-net-share-off-$$"
@@ -1115,8 +936,6 @@ else
 fi
 docker rm -f "$NET_SRV" "$NET_AGENT" "$NET_SIB" > /dev/null 2>&1 || true
 
-# A service's own ensure-line must say why the network could not be made, not
-# just that it failed — the engine's reason is the only actionable part.
 QA_ENSURE_NET="pia-qa-ensure-$$"
 QA_ENSURE_CLASH="pia-qa-clash-$$"
 docker network rm "$QA_ENSURE_NET" "$QA_ENSURE_CLASH" > /dev/null 2>&1
@@ -1131,9 +950,6 @@ else
 fi
 rm -f "/tmp/pia-qa-ensure-$$"; docker network rm "$QA_ENSURE_NET" "$QA_ENSURE_CLASH" > /dev/null 2>&1
 
-# 'doctor fix network' rebuilds a wrong-subnet network with its members moved.
-# A throwaway network stands in for the real one: the host's network, and
-# anything attached to it, is never at risk in a test run.
 FIX_NET="pia-doctor-test-$$"
 FIX_MEMBER="pia-test-fix-member-$$"
 register_test_container "$FIX_MEMBER"
@@ -1145,7 +961,6 @@ NETWORK_NAME_SAVE="$NETWORK_NAME"
 NETWORK_SUBNET_SAVE="$NETWORK_SUBNET"
 NETWORK_NAME="$FIX_NET"
 NETWORK_SUBNET="10.254.77.0/24"
-# The fence belongs to the real network; this test is about moving members.
 apply_dind_fence() { return 0; }
 doctor_fix_network > /dev/null 2>&1
 FIX_SUBNET="$(docker network inspect "$FIX_NET" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)"
@@ -1163,6 +978,6 @@ docker network rm "$FIX_NET" > /dev/null 2>&1 || true
 
 CAPTURE_TIMEOUT="$CAPTURE_TIMEOUT_SAVE"
 
-fi  # images available
+fi
 
-fi  # should_run_section docker
+fi

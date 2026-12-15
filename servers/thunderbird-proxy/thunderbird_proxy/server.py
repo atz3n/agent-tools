@@ -24,7 +24,6 @@ from . import config, whitelist
 from .bridge import Bridge, BridgeError
 from .config import BIND_HOST, PORT, logger
 
-# Module-level singleton so tests can swap in a fresh bridge.
 bridge = Bridge()
 
 # ---------------------------------------------------------------------------
@@ -50,8 +49,6 @@ def _shutdown(server: http.server.HTTPServer, signum: int, frame: object) -> Non
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
     """Serve the agent face and the add-on face; reject everything else."""
 
-    # Set per request in _handle: add-on-face responses are HMAC-signed for
-    # the add-on to verify, keyed by the request nonce (replay-proof).
     _addon_signed = False
     _addon_nonce = ""
 
@@ -111,7 +108,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         try:
             content_length = int(self.headers.get("Content-Length", 0))
         except ValueError:
-            content_length = -1  # malformed or negative — both rejected below
+            content_length = -1
         if content_length < 0:
             self._reject(400, "invalid Content-Length header", method)
             return None
@@ -213,8 +210,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 return
             params.update(folder_params)
         elif endpoint.command == "message.attachment":
-            # The add-on cannot know the cap on its own — the proxy owns the
-            # number and hands it over per command.
             params["maxBytes"] = config.ATTACHMENT_MAX_BYTES
 
         try:
@@ -273,7 +268,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             self._log_ok(method, 200, f"hello version={data.get('addonVersion', '?')}")
             return
 
-        # /addon/result
         command_id = data.get("id")
         ok = bool(data.get("ok"))
         if not isinstance(command_id, str) or not bridge.report(command_id, ok, data.get("data"), data.get("error")):
@@ -288,8 +282,6 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         self._handle("GET", body=True)
 
     def do_HEAD(self) -> None:
-        # Enters _handle so HEAD mirrors the GET status without a body,
-        # instead of BaseHTTP's 501.
         self._handle("HEAD", body=False)
 
     def do_POST(self) -> None:
@@ -374,11 +366,11 @@ def _decode_attachment(result: Any) -> tuple[bytes | None, str, str]:
 # Main
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":  # pragma: no cover
+if __name__ == "__main__":
     config.validate_config()
 
     server = http.server.ThreadingHTTPServer((BIND_HOST, PORT), ProxyHandler)
-    server.daemon_threads = True  # in-flight long-polls must not block shutdown
+    server.daemon_threads = True
     logger.info("thunderbird proxy listening on %s:%d", BIND_HOST, PORT)
     logger.info("  agent face: %d endpoints -> %s", len(whitelist.ENDPOINTS), ", ".join(sorted(whitelist.COMMANDS)))
     logger.info("  add-on face: %s", ", ".join(sorted(f"{m} {p}" for m, p in whitelist.ADDON_ENDPOINTS)))
