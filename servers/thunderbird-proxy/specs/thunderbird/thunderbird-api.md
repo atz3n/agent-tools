@@ -135,7 +135,7 @@ message: {} }` (the schema path would return a header copy). The bridge falls ba
 stay omitted because Thunderbird's handling of `[]` is unspecified |
 | `messages.saveMessage(outgoing)` | ✅ + 🔎 | Works live on 161 with `messages.save` declared. Schema: `mode` ∈ `draft`/`template` (default `draft`), same `{ messages: [...] }` return |
 | `NewMessageDetails.attachments` (`sendMessage`/`saveMessage`) | ✅ (`saveMessage`) + 🔎 | Array of `compose.FileAttachment` = `{file?: DOM File, name?}` — the old data-URL shape is gone (three-way agreement: docs `release-mv2`, `esr-mv2`, tip `compose.json`). The bridge maps the agent-face `{name, contentType?, data (base64)}` to `File` objects. **Live on 161 (add-on 1.5.0): `saveMessage` with a `File` produced a real attachment** — the draft carried `draft-att.bin` (part 1.2), downloaded byte-identical. The `sendMessage` half stays unexercised on this baseline (the function is stripped, §6 send row) |
-| `ComposeDetails.attachments` (compose fallback) | ✅ + 🔎 | Honoured in the `begin*` functions since TB 82 (docs@`release-mv2`), same `FileAttachment` shape. **Live on 161 (add-on 1.5.0): the fallback send (the live send path on this baseline) delivered a self-addressed mail with the attachment intact** — arrived in Inbox, downloadable via the manifest; EC-7 did not trigger |
+| `ComposeDetails.attachments` (compose fallback) | ✅ + 🔎 | Honoured in the `begin*` functions since TB 82 (docs@`release-mv2`), same `FileAttachment` shape. **Live on 161 (add-on 1.5.0): the fallback send (the live send path on this baseline) delivered a self-addressed mail with the attachment intact** — arrived in Inbox, downloadable via the manifest |
 
 ## 7. `mailBulk` — this repository's own experiment API
 
