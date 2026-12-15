@@ -130,7 +130,7 @@ Skills are markdown files (`SKILL.md`) organized under `skills/<feature>/<name>/
 
 ## harnesses/pia — Pi Harness
 
-A containerized [Pi Coding Agent](https://pi.dev) for isolated, interactive operation. The full docs — the `pia` CLI command table, Docker access modes and guard, inference wiring, monitor — are [harnesses/pia/README.md](harnesses/pia/README.md).
+A containerized [Pi Coding Agent](https://pi.dev) for isolated, interactive operation. The interface docs — the `pia` CLI command table, Docker access modes, inference wiring, monitor — are [harnesses/pia/README.md](harnesses/pia/README.md); its `docs/` folder holds the deep dives (Docker internals, `pia-network`, monitor internals).
 
 - Build with `bash scripts/build-docker.sh` from `harnesses/pia/`. The build context is the repository root, so all `COPY` paths in the Dockerfile are relative to that.
 - The image registers all inference through `extensions/llm-proxy.ts` — the single pi provider extension — so it carries **no `models.json`**; `LLM_PROXY_URL` and the optional `LLM_PROXY_TOKEN` are the only config.

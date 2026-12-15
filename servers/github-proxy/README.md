@@ -1,6 +1,18 @@
 # GitHub API Proxy
 
-A lightweight HTTP proxy that exposes a subset of endpoints from the GitHub REST API. Runs locally and injects your PAT for authentication.
+A lightweight HTTP proxy that exposes a subset of endpoints from the GitHub REST API. Runs locally and injects your PAT for authentication, so agents never hold the token.
+
+## Quick start
+
+1. Put a personal access token in `./secrets/github-personal-access-token.txt` (gitignored).
+2. `./scripts/build-docker.sh && ./scripts/run-docker.sh` — the scripts read that file and export it as `GITHUB_PERSONAL_ACCESS_TOKEN`.
+
+```bash
+curl -s http://localhost:8086/user                            # 200
+curl -s http://localhost:8086/repos/octocat/Hello-World/branches   # 404 — not whitelisted
+```
+
+Host face `http://localhost:8086`; a container dials `http://gh-proxy:8086` on the shared `pia-network` (`run-docker.sh` creates it). The compose `container_name` **is** the address — renaming it breaks every caller that resolves the name. To rotate the token: rewrite the file, then `./scripts/stop-docker.sh && ./scripts/run-docker.sh`.
 
 ## Endpoints
 
@@ -57,96 +69,24 @@ A lightweight HTTP proxy that exposes a subset of endpoints from the GitHub REST
 | GET | `/repos/{owner}/{repo}/labels` | List repository labels |
 | GET | `/user` | Get authenticated user |
 
-All other endpoints return **404 Not Found**. If the proxy cannot reach GitHub (network down, timeout), it answers **502** with `{"error": "upstream request failed"}`.
+Anything else is **404**; a request GitHub cannot serve (network down, timeout) is **502** with `{"error": "upstream request failed"}`. The proxy forwards every method it implements — GET, HEAD, POST, PATCH, PUT, DELETE — without per-route enforcement; OPTIONS and TRACE are not implemented and return **501** from the HTTP layer itself. Requested-reviewer paths are accepted in GitHub's canonical underscore form too (`requested_reviewers`); the hyphenated alias is normalized before forwarding.
 
-> Requested-reviewer paths are also accepted in GitHub's canonical underscore form (`requested_reviewers`); the proxy normalizes the hyphenated alias to it before forwarding.
+**Spec:** [`specs/proxy/openapi.yml`](specs/proxy/openapi.yml) — the whitelisted surface, request bodies and the proxy's own errors. Resource shapes are GitHub's, recorded in [`specs/github/openapi.yml`](specs/github/openapi.yml).
 
-> **Note:** The method column documents the expected HTTP method for each GitHub API endpoint. The proxy forwards every method it implements — GET, HEAD, POST, PATCH, PUT, DELETE — without enforcing method restrictions. OPTIONS and TRACE are not implemented and return 501 from the HTTP layer itself.
+## Configuration
 
-> **Note:** GitHub has no `DELETE` endpoint for issues — "deleting" an issue means closing it via `PATCH` with `{"state": "closed"}`. The same holds for pull requests: close via `PATCH state: closed`.
+| Variable | Default | Purpose |
+|----------|---------|---------|
+| `PORT` | `8086` | Listen port |
+| `BIND_HOST` | `0.0.0.0` (Docker) | Set `127.0.0.1` when running on a host; inside Docker `0.0.0.0` is required and compose publishes `127.0.0.1` only |
+| `GITHUB_PERSONAL_ACCESS_TOKEN` | — **required** | Injected as the Bearer token; loaded from `secrets/` by the Docker scripts |
 
-> **Note:** `GET /repos/{owner}/{repo}/issues/{number}/assignees` is whitelisted but GitHub implements only `POST`/`DELETE` there — a GET is forwarded and comes back 404. To see who is assigned, read the `assignees` array on `GET /issues/{number}`. GitHub's "check assignee" route (`GET /repos/{owner}/{repo}/assignees/{assignee}`) is **not** on the whitelist.
-
-**Spec:** [`specs/proxy/openapi.yml`](specs/proxy/openapi.yml) is the machine-readable contract for the whitelisted surface above — paths, request bodies and the proxy's own 400/404/502 errors. Resource shapes are GitHub's, recorded in [`specs/github/openapi.yml`](specs/github/openapi.yml).
-
-## Architecture
-
-```
-Client → :8086 (proxy) → api.github.com
-         ↑ token injected  exposes PR + issue endpoints only
-         from env var
-```
-
-## Getting started
-
-1. Get a personal access token and store it in `./secrets/github-personal-access-token.txt`
-2. Build the proxy image: `./scripts/build-docker.sh`
-3. Run the containers: `./scripts/run-docker.sh`
-
-The proxy is reachable at `http://localhost:8086`.
-
-## Docker scripts
-
-| Script | Description |
-|--------|-------------|
-| `./scripts/build-docker.sh` | Build the proxy image |
-| `./scripts/run-docker.sh` | Start the containers (auto-exports the token) |
-| `./scripts/pause-docker.sh` | Pause without removing containers |
-| `./scripts/stop-docker.sh` | Stop and remove containers |
-| `./scripts/lint-project.sh` | Lint with ruff and pyright |
-| `./scripts/test-project.sh` | Run the unittest suite |
-| `./scripts/coverage-project.sh` | Run tests with coverage (fails below `fail_under`; `--html` for report) |
-| `./scripts/clean-project.sh` | Remove caches and build artifacts |
-
-## Token management
-
-The token is read from `./secrets/github-personal-access-token.txt` by the Docker scripts and exported as `GITHUB_PERSONAL_ACCESS_TOKEN` to the proxy container.
-
-The proxy binds `0.0.0.0` inside Docker (the compose mapping publishes `127.0.0.1` only). When running the server directly on a host, set `BIND_HOST=127.0.0.1` to keep it localhost-only.
-
-A container reaches this service as `http://gh-proxy:8086` over the shared `pia-network` (created by `run-docker.sh` before compose starts, joined by the compose file); a host caller uses `http://localhost:8086`. The compose `container_name` **is** the address — renaming it breaks every caller that resolves the name. The publish stays loopback-only: it is the host face, never the container face.
-
-To rotate the token:
-
-1. Update `./secrets/github-personal-access-token.txt`
-2. Restart: `./scripts/stop-docker.sh && ./scripts/run-docker.sh`
-
-## Test
-
-### Unit tests
-
-Run the full test suite:
+## Testing
 
 ```bash
-cd servers/github-proxy
-python3 -m unittest tests.test_server -v
+python3 -m unittest tests.test_server -v    # or ./scripts/test-project.sh
 ```
 
-Tests cover:
-- **Endpoint whitelist** — all PR CRUD, reviews, comments, comment replies, reactions, merge, metadata endpoints
-- **Issue whitelist** — issue CRUD, comments, labels, assignees (add/remove), repository labels
-- **Blocked endpoints** — repos, branches, commits, users, search, notifications, milestones, etc.
-- **Query parameter stripping** — paths with `?state=open` etc. match correctly
-- **Configuration** — TARGET, PORT, TOKEN from env
-- **Logging** — format, timestamp, client IP
-- **HTTP methods** — GET, HEAD, POST, PATCH, PUT, DELETE are forwarded; every `do_*` delegates to the proxy
-- **Request validation** — non-numeric and negative `Content-Length` return 400 with one log line
-- **Upstream failure** — unreachable or failing backend returns 502 with a flat `{"error"}` body and a single log line
+The suite pins the whitelist (every PR, review, comment, reaction, label and assignee route above, plus the blocked families), query-string matching, credential injection, config and logging, method forwarding, `Content-Length` validation and the 502 path. Test names are the list.
 
-### Manual test
-
-```bash
-# List PRs (should work)
-curl http://localhost:8086/repos/octocat/Hello-World/pulls
-
-# List issues (should work)
-curl http://localhost:8086/repos/octocat/Hello-World/issues
-
-# Non-PR/issue endpoint (should return 404)
-curl http://localhost:8086/repos/octocat/Hello-World/branches
-```
-
-## Agent Skills
-
-[`github-create-pull-request`](../../skills/github-proxy/github-create-pull-request/SKILL.md), [`github-review-pull-request`](../../skills/github-proxy/github-review-pull-request/SKILL.md), [`github-manage-issues`](../../skills/github-proxy/github-manage-issues/SKILL.md) — each drives this server over `curl` at `localhost:8086`. What each one covers is in its own `SKILL.md`. Install steps, the subfolder rule, and the container-vs-host network rule every skill implements are in the repository `AGENTS.md`, "Agent Skills".
-
+**Skills:** [`github-create-pull-request`](../../skills/github-proxy/github-create-pull-request/SKILL.md), [`github-review-pull-request`](../../skills/github-proxy/github-review-pull-request/SKILL.md), [`github-manage-issues`](../../skills/github-proxy/github-manage-issues/SKILL.md).

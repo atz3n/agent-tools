@@ -6,6 +6,8 @@ The centerpiece is **`pia`**, a CLI that runs multiple isolated pi agents in par
 
 Everything is deliberately minimal: **Python-stdlib-only** servers (no pip installs), each running as a **single Docker container**, each rejecting every endpoint it doesn't explicitly know.
 
+[Harnesses](#harnesses-harnesses) · [Proxies](#proxies-servers--what-agents-talk-to) · [Skills](#agent-skills-skills) · [Templates](#templates-templates) · [Quick Start](#quick-start) · [Development](#development) · [Security](#security-notes)
+
 ## Harnesses (`harnesses/`)
 
 Isolated agent runtimes — containers that an agent works inside of, with you in control of what it can touch. Currently one: **`pia`**, a harness for the Pi Coding Agent. More may follow.
@@ -18,21 +20,18 @@ Like talking to an agent in your terminal — except it can't touch your machine
 - **Many agents at once** — `pia run backend-api -m ~/backend --ssh` and `pia run frontend -m ~/frontend` in parallel, each with its own name, workspace, and pi session you can `pia rs` back into.
 - **One-shot agents** — `pia ask "…"` runs a single prompt in an ephemeral container; `pia create` + `pia ask myproj …` reuses a prepared one.
 - **Full network visibility** — `pia monitor` and `pia urls` show exactly where an agent's requests go (see below).
-- **Convenience flags** — `--ssh` forwards your SSH agent (private keys never mount), `--docker` gives the agent Docker CLI access to the host daemon for building/testing images (strictly opt-in, root-equivalent).
+- **Convenience flags** — `--ssh` forwards your SSH agent (private keys never mount), `--docker` gives the agent its own throwaway Docker daemon for building and testing images (strictly opt-in; root inside the session).
 
 ```bash
-bash harnesses/pia/scripts/build-docker.sh
-bash harnesses/pia/scripts/install-pia.sh    # installs `pia` into ~/.local/bin
-
-pia run myproj -m /path/to/repo --ssh      # interactive agent on a repo
-pia ask "Summarize the TODOs in this repo" # one-shot, ephemeral container
-pia list                                   # all agent instances
-pia stop myproj && pia rs                  # stop, then resume the last session
+pia run myproj -m /path/to/repo --ssh   # interactive agent on a repo
+pia ask "Summarize the TODOs in this repo"  # one-shot, ephemeral container
+pia list                                # all agent instances
+pia stop myproj && pia rs               # stop, then resume the last session
 ```
 
-**Watching an agent (`pia monitor`, `pia urls`).** Trust, but verify: a passive `tshark` capture inside each container shows *where the agent's requests actually go* — live with `pia monitor` (destinations plus CPU/memory/net per sample), or retrospectively with `pia urls`, which reports every destination the container has called since it was created, surviving stop/start cycles. HTTPS exposes the hostname (SNI); cleartext HTTP — your traffic to the local proxies on 8086/8087/8088/8089/8090 — shows full URLs. The monitor itself logs nothing.
+**Watching an agent (`pia monitor`, `pia urls`).** A passive `tshark` capture inside each container shows *where the agent's requests actually go* — live with `pia monitor` (destinations plus CPU/memory/net per sample), retrospectively with `pia urls`, which reports every destination called since the container was created and survives stop/start cycles. HTTPS exposes the hostname (SNI); cleartext HTTP — your traffic to the local proxies — shows full URLs. The monitor itself logs nothing.
 
-The rest of the `pia` surface is routine lifecycle management: `create`, `start/run`, `stop`, `remove`, `restart`, `exec`, `sh`, `clean`, plus `keep`/`unkeep`/`rename` to protect a session container from cleanup. Full command reference, monitor internals, and Docker-socket caveats: [harnesses/pia/README.md](harnesses/pia/README.md).
+The rest of the `pia` surface is routine lifecycle management: `create`, `start/run`, `stop`, `remove`, `restart`, `exec`, `sh`, `clean`, plus `keep`/`unkeep`/`rename` to protect a session container from cleanup. Full command reference: [harnesses/pia/README.md](harnesses/pia/README.md); monitor internals and Docker-socket caveats: [harnesses/pia/docs](harnesses/pia/docs).
 
 ## Proxies (`servers/`) — what agents talk to
 
@@ -51,9 +50,9 @@ Handing an agent a GitHub token or an Odoo login is risky and noisy: the credent
 | [llm-proxy](servers/llm-proxy/) | 8089 | Credential-injecting reverse proxy for LLM inference. One host:port, one path prefix per provider — `/openrouter` → openrouter.ai, `/mlx-serve` → a local OpenAI-compatible server — per-route endpoint whitelist, optional model allowlist, unbuffered SSE passthrough. |
 | [thunderbird-proxy](servers/thunderbird-proxy/) | 8090 | Mail for agents. REST calls become commands from a closed set, executed by a bundled Thunderbird add-on that long-polls the proxy (an add-on can't be called over HTTP, so the bridge dials out) — read, search, flag, move, delete, draft, and send through your Thunderbird identity, attachment manifests, raw-byte downloads, and attach-on-send/draft, plus folder create/rename/delete. |
 
-Each server has its own README with endpoints, setup, and configuration. How an
-agent reaches each of them — request path, port, upstream — is the routing diagram
-in [AGENTS.md](AGENTS.md), "Architecture".
+Each server's README carries its endpoints, setup, secrets and configuration. The
+routing diagram — request path, port, upstream for every service — is in
+[AGENTS.md](AGENTS.md), "Architecture".
 
 ## Agent Skills (`skills/`)
 
@@ -124,9 +123,7 @@ odoo-proxy works the same way but needs four credential files in `secrets/` (`od
 
 ## Development
 
-The `pia` CLI has its own test suite (`harnesses/pia/scripts/run-tests.sh`, filterable by command — see the harness README).
-
-Each server ships scripts for its whole lifecycle — `build-docker.sh`, `run-docker.sh`, `pause-docker.sh`, `stop-docker.sh`, `lint-project.sh` (ruff/pyright), `test-project.sh` (unittest), `coverage-project.sh` (coverage.py with a per-server `fail_under` gate), `clean-project.sh`. Server tests are plain `unittest` and import the server module directly; no server needs to be running:
+The `pia` CLI has its own test suite (`harnesses/pia/scripts/run-tests.sh`, filterable by command — see the harness README). Each server ships scripts for its whole lifecycle (build/run/pause/stop for Docker, lint/test/coverage/clean for Python — listed in [AGENTS.md](AGENTS.md), "Development Conventions"). Server tests are plain `unittest` and import the server module directly; no server needs to be running:
 
 ```bash
 cd servers/github-proxy && python3 -m unittest tests.test_server -v
