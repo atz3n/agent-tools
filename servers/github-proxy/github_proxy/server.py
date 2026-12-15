@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import http.server
+import json
 import signal
 import threading
 from urllib.parse import urlparse
@@ -38,6 +39,14 @@ def _shutdown(server: http.server.HTTPServer, signum: int, frame: object) -> Non
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
     """Forward allowed PR/issue requests to GitHub; reject everything else."""
 
+    def _send_error(self, status: int, message: str) -> None:
+        body = json.dumps({"error": message}).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def _proxy(self, method: str) -> None:
         raw_path = normalize_path(self.path)
         path = raw_path.split("?")[0]
@@ -47,19 +56,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             content_length = -1
         if content_length < 0:
             logger.info(f"{method} {self.path} 400 from {self.client_address[0]}")
-            self.send_response(400)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"error":"invalid Content-Length header"}')
+            self._send_error(400, "invalid Content-Length header")
             return
         body = self.rfile.read(content_length)
 
         if not is_allowed_endpoint(path):
             logger.info(f"{method} {raw_path} 404 from {self.client_address[0]}")
-            self.send_response(404)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"error":"endpoint not allowed"}')
+            self._send_error(404, "endpoint not allowed")
             return
 
         parsed = urlparse(TARGET)
@@ -90,10 +93,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             data = resp.read()
         except (http.client.HTTPException, OSError) as exc:
             logger.info(f"{method} {raw_path} 502 from {self.client_address[0]} ({exc})")
-            self.send_response(502)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(b'{"error":"upstream request failed"}')
+            self._send_error(502, "upstream request failed")
             return
         finally:
             conn.close()
