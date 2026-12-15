@@ -42,8 +42,9 @@ logger = logging.getLogger("thunderbird-proxy")
 logger.setLevel(logging.INFO)
 logger.handlers.clear()
 _handler = logging.StreamHandler(sys.stderr)
-_handler.setFormatter(logging.Formatter("[proxy] %(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%SZ"))
-_handler.converter = time.gmtime
+_formatter = logging.Formatter("[proxy] %(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%SZ")
+_formatter.converter = time.gmtime
+_handler.setFormatter(_formatter)
 logger.addHandler(_handler)
 
 

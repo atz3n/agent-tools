@@ -22,8 +22,9 @@ SESSION_TIMEOUT = int(os.environ.get("ODOO_SESSION_TIMEOUT") or "2700")
 logger = logging.getLogger("odoo-proxy")
 logger.setLevel(logging.INFO)
 _handler = logging.StreamHandler(sys.stderr)
-_handler.setFormatter(logging.Formatter("[proxy] %(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%SZ"))
-_handler.converter = time.gmtime
+_formatter = logging.Formatter("[proxy] %(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%SZ")
+_formatter.converter = time.gmtime
+_handler.setFormatter(_formatter)
 logger.addHandler(_handler)
 
 # ---------------------------------------------------------------------------

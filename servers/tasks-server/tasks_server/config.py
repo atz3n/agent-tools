@@ -23,8 +23,9 @@ BIND_HOST = os.environ.get("BIND_HOST", "0.0.0.0")
 logger = logging.getLogger("tasks-server")
 logger.setLevel(logging.INFO)
 _handler = logging.StreamHandler(sys.stderr)
-_handler.setFormatter(logging.Formatter("[proxy] %(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%SZ"))
-_handler.converter = time.gmtime
+_formatter = logging.Formatter("[proxy] %(asctime)s %(message)s", datefmt="%Y-%m-%dT%H:%M:%SZ")
+_formatter.converter = time.gmtime
+_handler.setFormatter(_formatter)
 logger.addHandler(_handler)
 
 
