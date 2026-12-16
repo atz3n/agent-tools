@@ -26,7 +26,13 @@ function stubCtx({ hasUI = true } = {}) {
 	const calls = [];
 	return {
 		calls,
-		ctx: { hasUI, ui: { setStatus: (key, text) => calls.push([key, text]) } },
+		ctx: {
+			hasUI,
+			ui: {
+				setStatus: (key, text) => calls.push([key, text]),
+				theme: { fg: (color, text) => `<${color}>${text}</${color}>` },
+			},
+		},
 	};
 }
 
@@ -46,7 +52,7 @@ test("sets the footer status to the container name", async () => {
 	const session_start = await load();
 	const { ctx, calls } = stubCtx();
 	await session_start({}, ctx);
-	assert.deepEqual(calls, [["pia", "pia-my-project"]]);
+	assert.deepEqual(calls, [["pia", "<dim>pia-my-project</dim>"]]);
 });
 
 test("does nothing when the variable is unset", async () => {
