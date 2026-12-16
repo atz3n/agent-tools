@@ -1067,6 +1067,15 @@ exec_tty_args() {
     fi
 }
 
+# Callers expand this unquoted: the daemon enforces the container-name charset,
+# so the output can never contain whitespace.
+exec_name_args() {
+    local name
+    name="$(docker inspect -f '{{.Name}}' "$1" 2>/dev/null)" || return 0
+    [ -n "$name" ] || return 0
+    printf '%s\n' "-e" "PIA_CONTAINER_NAME=${name#/}"
+}
+
 trap_session_signals() {
     local cleanup="$1"
     trap "$cleanup; exit 1" HUP INT TERM
@@ -1088,10 +1097,12 @@ start_session() {
 
     local exec_args
     exec_args="$(exec_tty_args)"
-    log_cmd "docker exec ${exec_args} ${name} pi"
+    local name_args
+    name_args="$(exec_name_args "$id")"
+    log_cmd "docker exec ${exec_args} ${name_args} ${name} pi"
     local rc=0
     trap_session_signals "docker stop '$id' > /dev/null 2>&1"
-    docker exec ${exec_args} "$id" pi || rc=$?
+    docker exec ${exec_args} ${name_args} "$id" pi || rc=$?
     trap - HUP INT TERM
 
     if container_is_running "$id"; then
@@ -1120,13 +1131,15 @@ attach_session() {
 
     local exec_args
     exec_args="$(exec_tty_args)"
+    local name_args
+    name_args="$(exec_name_args "$id")"
 
     warn_ssh_forward "$name"
 
-    log_cmd "docker exec ${exec_args} ${name} pi --continue"
+    log_cmd "docker exec ${exec_args} ${name_args} ${name} pi --continue"
     local rc=0
     trap_session_signals "docker stop '$id' > /dev/null 2>&1"
-    docker exec ${exec_args} "$id" pi --continue || rc=$?
+    docker exec ${exec_args} ${name_args} "$id" pi --continue || rc=$?
     trap - HUP INT TERM
 
     case "$rc" in
@@ -1851,12 +1864,14 @@ cmd_exec() {
     fi
     warn_dind_dead "$name"
 
+    local name_args
+    name_args="$(exec_name_args "$name")"
     if [ -n "$cmd" ]; then
-        log_cmd "docker exec ${name} bash -c \"${cmd}\""
-        docker exec "$name" bash -c "$cmd"
+        log_cmd "docker exec ${name_args} ${name} bash -c \"${cmd}\""
+        docker exec ${name_args} "$name" bash -c "$cmd"
     else
-        log_cmd "docker exec -it ${name} /bin/bash"
-        docker exec -it "$name" /bin/bash
+        log_cmd "docker exec -it ${name_args} ${name} /bin/bash"
+        docker exec -it ${name_args} "$name" /bin/bash
     fi
 }
 
@@ -2287,8 +2302,10 @@ cmd_sh() {
 
     local exec_args
     exec_args="$(exec_tty_args)"
-    log_cmd "docker exec ${exec_args} ${name} /bin/bash"
-    exec docker exec ${exec_args} "$name" /bin/bash
+    local name_args
+    name_args="$(exec_name_args "$name")"
+    log_cmd "docker exec ${exec_args} ${name_args} ${name} /bin/bash"
+    exec docker exec ${exec_args} ${name_args} "$name" /bin/bash
 }
 
 cmd_dindlog() {
@@ -2761,10 +2778,12 @@ cmd_ask() {
 
     warn_dind_dead "$name"
     warn_ssh_forward "$name"
-    log_cmd "docker exec ${name} pi --print <prompt>"
+    local name_args
+    name_args="$(exec_name_args "$id")"
+    log_cmd "docker exec ${name_args} ${name} pi --print <prompt>"
     local rc=0
     trap_session_signals "$ask_cleanup"
-    docker exec "$id" pi --print "$prompt" || rc=$?
+    docker exec ${name_args} "$id" pi --print "$prompt" || rc=$?
     trap - HUP INT TERM
 
     if [ -n "$ephemeral" ]; then
