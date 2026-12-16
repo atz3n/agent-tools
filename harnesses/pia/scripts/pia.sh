@@ -162,8 +162,8 @@ Commands:
   unkeep  [NAME]             Remove the keep protection (rename back to pia-*)
   rename  [NAME] [NEW]       Rename a container
   doctor                  Report what is wrong with the setup (the service
-                            network today) and exit non-zero when anything is
-                            found; changes nothing
+                            network and per-container host exposure today) and
+                            exit non-zero when anything is found; changes nothing
   doctor fix network      Rebuild the 'pia-network' network on the configured subnet,
                             moving its containers without stopping any of them
 
@@ -201,8 +201,9 @@ Command options (run/create/restart):
                      and write that one directory as root; nothing else on
                      the host becomes visible.
       --docker-host  Mount the HOST Docker socket; this is
-                     host-root-equivalent by design: a loud banner
-                     is shown and 'pia ask' refuses the mode
+                     host-root-equivalent by design: a one-line warning
+                     is shown on every such session and 'pia ask' refuses
+                     the mode
   -h, --help         Display this help message
 
 Command options (restart):
@@ -455,8 +456,7 @@ warn_ssh_forward() {
     local name="$1"
     [ -n "$(container_ssh_mount "$name")" ] || return 0
     ssh_forward_alive "$name" && return 0
-    log_warn "The ssh-agent forwarded to '${name}' is not answering — ssh and git-over-ssh will fail."
-    log_warn "Nothing inside the container can fix it: re-bind with 'pia restart ${name} --ssh'."
+    log_warn "The ssh-agent forwarded to '${name}' is not answering — ssh and git-over-ssh will fail; re-bind: pia restart ${name} --ssh"
 }
 
 validate_mount_dir() {
@@ -470,12 +470,12 @@ validate_mount_dir() {
 
 pia_network_subnet() {
     docker network inspect "$NETWORK_NAME" \
-        -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null | head -n 1
+        -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null | head -n 1 || true
 }
 
 pia_network_members() {
     docker network inspect "$NETWORK_NAME" \
-        -f '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null
+        -f '{{range .Containers}}{{.Name}} {{end}}' 2>/dev/null || true
 }
 
 ensure_pia_network() {
@@ -652,22 +652,11 @@ dind_mode_active() {
 }
 
 docker_socket_banner() {
-    log_warn "────────────────────────────────────────────────────────"
-    log_warn "--docker-host: THIS SESSION IS HOST-ROOT-EQUIVALENT."
-    log_warn "The agent (and any code it runs) controls the host Docker"
-    log_warn "daemon and can escape to root on the host. Prefer '--docker'"
-    log_warn "(throwaway sibling daemon). mode=socket name=${1}"
-    log_warn "────────────────────────────────────────────────────────"
+    log_warn "--docker-host session '${1}': THIS SESSION IS HOST-ROOT-EQUIVALENT — the agent controls the host Docker daemon; run 'pia doctor' for details"
 }
 
 dind_mount_banner() {
-    log_warn "────────────────────────────────────────────────────────"
-    log_warn "--docker-mount: the throwaway daemon can read and WRITE"
-    log_warn "'${2}'. Nested containers reach it as root, so files they"
-    log_warn "leave there are root-owned on the host. That directory is"
-    log_warn "the only thing mounted in the daemon — no other path is."
-    log_warn "mode=dind-mount ws=${2} name=${1}"
-    log_warn "────────────────────────────────────────────────────────"
+    log_warn "--docker-mount session '${1}': the throwaway daemon can read and WRITE '${2}' — nested containers reach it as root and leave root-owned files there; run 'pia doctor' for details"
 }
 
 resolve_dind_workspace() {
@@ -914,14 +903,7 @@ start_dind_sibling() {
     if [ -n "$runtime" ]; then
         log_info "Throwaway daemon '${dind}' using runtime '${runtime}'."
     else
-        log_warn "No sysbox/gVisor runtime found — the throwaway daemon runs PRIVILEGED"
-        log_warn "on plain runc and SHARES THE HOST KERNEL. Nested containers cannot"
-        log_warn "start without privileged there; the nested-container guard (installed"
-        log_warn "with the daemon) refuses privileged/capped escapes, but a kernel or"
-        log_warn "daemon exploit still reaches the host (on Docker Desktop: this VM,"
-        log_warn "and its virtiofs shares if a guard policy gap ever opens). Install"
-        log_warn "sysbox or gVisor for a real boundary, or run untrusted workloads"
-        log_warn "with no --docker at all."
+        log_warn "No sandboxed runtime found — the throwaway daemon runs PRIVILEGED on plain runc and SHARES THE HOST KERNEL; run 'pia doctor' for details"
     fi
 
     local args=()
@@ -987,9 +969,9 @@ dind_siblings_for() {
                 "$(docker ps -a --filter "label=pia-parent=${name}" --format '{{.Names}}' 2>/dev/null)"; do
         [ -n "$cand" ] || continue
         container_exists "$cand" || continue
-        role="$(docker container inspect -f '{{ index .Config.Labels "pia-role" }}' "$cand" 2>/dev/null)"
+        role="$(docker container inspect -f '{{ index .Config.Labels "pia-role" }}' "$cand" 2>/dev/null || true)"
         [ "$role" = "dind" ] || continue
-        parent="$(docker container inspect -f '{{ index .Config.Labels "pia-parent" }}' "$cand" 2>/dev/null)"
+        parent="$(docker container inspect -f '{{ index .Config.Labels "pia-parent" }}' "$cand" 2>/dev/null || true)"
         if [ "$parent" = "$name" ] || [ "$cand" = "$(dind_name_for "$name")" ]; then
             echo "$cand"
         fi
@@ -1054,9 +1036,7 @@ warn_dind_dead() {
         grep -q "killing dockerd"; then
         why="the guard kill switch fired on a daemon-side mount refusal — BY DESIGN"
     fi
-    log_warn "Daemon '${dind}' is stopped while the agent runs: nested docker AND the agent's network are dead (${why})."
-    log_warn "Investigate: pia dindlog ${name#pia-}"
-    log_warn "Recover BOTH halves in order: docker start ${dind} && docker restart ${name}  (planned: 'pia revive')."
+    log_warn "Daemon '${dind}' is stopped while the agent runs: nested docker AND the agent's network are dead (${why}) — investigate: pia dindlog ${name#pia-}; recover: docker start ${dind} && docker restart ${name}"
 }
 
 exec_tty_args() {
@@ -1166,7 +1146,7 @@ container_run_config() {
     local name="$1"
     local mount ssh="" mode="" dind ws
 
-    mount="$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$name" 2>/dev/null)"
+    mount="$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$name" 2>/dev/null || true)"
 
     if [ -n "$(container_ssh_mount "$name")" ]; then
         ssh="yes"
@@ -1177,7 +1157,7 @@ container_run_config() {
         mode="dind"
         dind="$(dind_siblings_for "$name" | head -1)"
         if [ -n "$dind" ]; then
-            ws="$(docker container inspect -f '{{ index .Config.Labels "pia-dind-mounts" }}' "$dind" 2>/dev/null)"
+            ws="$(docker container inspect -f '{{ index .Config.Labels "pia-dind-mounts" }}' "$dind" 2>/dev/null || true)"
             if [ -n "$ws" ] && [ "$ws" != "<no value>" ]; then mode="dind-mount"; fi
         fi
     elif docker container inspect -f '{{range .Mounts}}{{.Destination}}{{println}}{{end}}' "$name" 2>/dev/null | \
@@ -1185,7 +1165,7 @@ container_run_config() {
         mode="socket"
     fi
 
-    echo "${mount:-}|${ssh}|${mode}"
+    printf '%s\n%s\n%s\n' "${mount:-}" "$ssh" "$mode"
 }
 
 container_user_env() {
@@ -1692,7 +1672,7 @@ cmd_restart() {
     fi
 
     local cur_mount cur_ssh cur_mode
-    IFS='|' read -r cur_mount cur_ssh cur_mode < <(container_run_config "$name")
+    { IFS= read -r cur_mount; IFS= read -r cur_ssh; IFS= read -r cur_mode; } < <(container_run_config "$name")
     local cur_user_env
     cur_user_env="$(container_user_env "$name")"
 
@@ -3055,6 +3035,24 @@ doctor_network() {
     done < <(pia_ps --filter status=running)
 }
 
+doctor_exposure() {
+    local name mount ssh mode dind runtime
+    runtime="$(detect_dind_runtime)"
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        { IFS= read -r mount; IFS= read -r ssh; IFS= read -r mode; } < <(container_run_config "$name")
+        case "$mode" in
+            socket) doctor_finding "Container '${name}' mounts the host Docker socket (--docker-host) — the agent is host-root-equivalent; recreate without '--docker-host' to remove the exposure." ;;
+            dind-mount) doctor_finding "Container '${name}' exposes '${mount}' read-write to nested containers as root (--docker-mount); recreate without '--docker-mount' to remove the exposure." ;;
+            dind)
+                [ -n "$runtime" ] && continue
+                dind="$(dind_siblings_for "$name" | head -1)"
+                { [ -n "$dind" ] && container_is_running "$dind"; } || continue
+                doctor_finding "Container '${name}' runs nested containers through '${dind}' on plain runc — the daemon SHARES THE HOST KERNEL; recreate without '--docker'." ;;
+        esac
+    done < <(pia_ps --filter status=running)
+}
+
 doctor_fix_network() {
     local observed members name
 
@@ -3092,14 +3090,19 @@ doctor_fix_network() {
 }
 
 cmd_doctor() {
+    if ! docker info > /dev/null 2>&1; then
+        log_error "Cannot reach the Docker daemon — 'pia doctor' has nothing to report without it."
+        exit 1
+    fi
     case "${1:-}" in
         "")
             doctor_network
+            doctor_exposure
             if [ "$DOCTOR_FINDINGS" -gt 0 ]; then
                 log_error "${DOCTOR_FINDINGS} finding(s) above."
                 exit 1
             fi
-            log_info "Network '${NETWORK_NAME}' is healthy."
+            log_info "No findings: '${NETWORK_NAME}' is healthy and no running agent container exposes the host."
             ;;
         fix)
             case "${2:-}" in

@@ -38,7 +38,7 @@ pia ask "Summarize the TODOs"    # one-shot prompt in an ephemeral container
 | `pia dindlog [NAME]` | Nested-container guard refusals of a `--docker` session's daemon |
 | `pia keep [NAME] [SUFFIX]` / `pia unkeep [NAME]` | Protect a container from `pia clean` (rename to `pia-keep-*`) / undo it |
 | `pia rename [NAME] [NEW]` | Rename a running or stopped container |
-| `pia doctor` | Report what is wrong with the setup; changes nothing, exits non-zero on a finding |
+| `pia doctor` | Report what is wrong with the setup (network, per-container host exposure); changes nothing, exits non-zero on a finding |
 | `pia doctor fix network` | Rebuild `pia-network` on the configured subnet, moving its containers — nothing stopped or removed |
 
 Options of `pia run` / `create` / `restart`, placeable before or after the name:
@@ -50,7 +50,7 @@ Options of `pia run` / `create` / `restart`, placeable before or after the name:
 | `-s, --ssh` | Forward the host SSH agent socket. `pia` verifies an agent actually *answers* it before promising SSH — see [SSH agent forwarding](docs/docker.md#ssh-agent-forwarding-is-a-mount-not-a-tunnel) |
 | `--docker` | Private throwaway Docker daemon per session (see [Docker Access](#docker-access)) |
 | `--docker-mount` | `--docker` plus the `-m` workspace mounted into the daemon at the same path, so nested bind mounts and compose configs resolve (requires `-m`) |
-| `--docker-host` | Mount the raw **host** Docker socket — host-root-equivalent by design (loud banner; refused by `pia ask`) |
+| `--docker-host` | Mount the raw **host** Docker socket — host-root-equivalent by design (one-line warning on every such start; refused by `pia ask`) |
 
 ## Inference
 
@@ -83,7 +83,7 @@ The image ships the Docker CLI and Compose plugin (no daemon). `--docker` gives 
 | Mode | What it is | Threat model it survives |
 |------|-----------|--------------------------|
 | no `--docker` | no Docker at all | hostile workload, fully contained |
-| `--docker` | sibling throwaway daemon with a nested-container guard | your own builds: credential isolation, and **with sysbox/gVisor** filesystem isolation too. On plain runc (Docker Desktop!) the daemon is privileged and the guard only blocks the no-exploit escapes — keep it to trusted code |
+| `--docker` | sibling throwaway daemon with a nested-container guard | your own builds: credential isolation, and **with a sandboxed runtime** filesystem isolation too. On plain runc (Docker Desktop!) the daemon is privileged and the guard only blocks the no-exploit escapes — keep it to trusted code |
 | `--docker-mount` | same daemon **plus** the `-m` workspace mounted into it | your own dev stacks: adds exactly one bind; the `--docker` caveats apply unchanged |
 | `--docker-host` | the raw **host** socket | **nothing — host root by design** |
 

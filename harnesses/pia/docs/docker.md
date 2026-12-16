@@ -16,7 +16,7 @@ document is the reference.
 |---|---|---|
 | **The agent container** | Every pia session *is* a Docker container (`pia:latest` image) created and started by the `pia` CLI | the CLI, running as the user, on the host |
 | **The dind sibling daemon** | `--docker` / `--docker-mount`: a private, throwaway `pia-dind` container (`NAME-dind`) per session — `docker:29-dind` plus the baked-in policy guard | created and guarded by the CLI; the agent talks to its API over TCP but can never touch the container itself |
-| **The host socket** | `--docker-host`: mounts `/var/run/docker.sock` into the agent | the agent, with host-root power — loud banner, refused by `pia ask` |
+| **The host socket** | `--docker-host`: mounts `/var/run/docker.sock` into the agent | the agent, with host-root power — one-line warning on every such start, refused by `pia ask` |
 
 The agent image ships the **Docker CLI and the Compose v2 plugin only** — no
 daemon. Without a `--docker` mode there is no daemon to reach and no socket
@@ -71,7 +71,7 @@ flowchart TB
 | Mode | What it is | Threat model it survives |
 |------|-----------|--------------------------|
 | no `--docker` | no Docker at all | hostile workload, fully contained |
-| `--docker` (the safe default) | sibling throwaway daemon `NAME-dind`, one per session, with a nested-container guard | your own builds: credential isolation, and **with sysbox/gVisor** filesystem isolation too. On plain runc (Docker Desktop!) the daemon is privileged and the guard blocks the no-exploit escapes — hostile input still needs kernel/daemon CVEs, so keep it to trusted code |
+| `--docker` (the safe default) | sibling throwaway daemon `NAME-dind`, one per session, with a nested-container guard | your own builds: credential isolation, and **with a sandboxed runtime** filesystem isolation too. On plain runc (Docker Desktop!) the daemon is privileged and the guard blocks the no-exploit escapes — hostile input still needs kernel/daemon CVEs, so keep it to trusted code |
 | `--docker-mount` | same daemon, **plus** the `-m` workspace mounted into it at the same path | your own dev stacks: adds exactly one bind (the workspace); the runtime caveats of `--docker` apply unchanged |
 | `--docker-host` | the raw **host** socket mounted | **nothing — host root by design** |
 
@@ -117,8 +117,8 @@ flowchart TB
 ```
 
 Both boxes are plain containers on the host — "sibling", not nested.
-Survives: stolen keys, host files, the real docker ✅ (sysbox/gVisor: full
-stop) · plain runc: the guard blocks walk-in escapes; a kernel or daemon
+Survives: stolen keys, host files, the real docker ✅ (a sandboxed runtime:
+full stop) · plain runc: the guard blocks walk-in escapes; a kernel or daemon
 CVE still reaches the shared host ⚠.
 
 The dind box's *runtime* is a slot, auto-detected at `pia run` time — same
@@ -127,8 +127,7 @@ flag, same UX:
 ```mermaid
 flowchart LR
     R{{"pia-foo-dind runs on:<br/>auto-detected at pia run"}}
-    R -- "host has sysbox" --> S["sysbox-runc<br/>unprivileged daemon<br/>🥇 real boundary"]
-    R -- "host has gVisor" --> G["runsc<br/>userspace kernel<br/>🥈 real boundary"]
+    R -- "host has a sandboxed runtime" --> S["sandboxed runtime<br/>unprivileged daemon<br/>🥇 real boundary"]
     R -- "always — e.g. Docker Desktop" --> P["plain runc<br/>--privileged + guard<br/>⚠ shared kernel"]
     classDef warn fill:#fff3d6,stroke:#c08a20,color:#000
     class P warn
@@ -157,7 +156,8 @@ containers write there as root, and read whatever lands there
 
 **`--docker-host` (fenced off).** Full control of the host daemon,
 kept deliberately for the one use case that can justify it — a human
-watching the session: loud banner, refused by `pia ask`/autopilot:
+watching the session: one-line warning on every such start, refused by
+`pia ask`/autopilot, and a per-container `pia doctor` finding:
 
 ```mermaid
 flowchart TB
@@ -179,7 +179,7 @@ flowchart LR
     T1 --> R1["no --docker"]
     T2 --> R2["--docker"]
     T3 --> R3["--docker-mount"]
-    T4 --> R4["no --docker<br/>(or dind on<br/>sysbox/gVisor)"]
+    T4 --> R4["no --docker<br/>(or dind on<br/>a sandboxed runtime)"]
     T5 --> R5["no --docker<br/>(or wait for vm)"]
     classDef pick fill:#e8f0fe,stroke:#3b6bc0,color:#000
     class R1,R2,R3,R4,R5 pick
@@ -196,13 +196,13 @@ hostile" into "hostile code has root on my machine."
 ```mermaid
 flowchart LR
     A["pia-NAME (agent)<br/>docker build / compose<br/>DOCKER_HOST set, no socket"]
-    D["pia-NAME-dind (throwaway daemon)<br/>tcp://127.0.0.1:2375 (shared netns)<br/>NO host mounts — builds/contexts stream in<br/>pia-dind-guard wraps runc<br/>runtime: sysbox → gVisor → runc (auto-detected)"]
+    D["pia-NAME-dind (throwaway daemon)<br/>tcp://127.0.0.1:2375 (shared netns)<br/>NO host mounts — builds/contexts stream in<br/>pia-dind-guard wraps runc<br/>runtime: sandboxed runtime if present, else runc (auto-detected)"]
     A -- "TCP" --> D
 ```
 
 Creation sequence (`start_dind_sibling`, always **before the agent exists**):
 
-1. `detect_dind_runtime()` — `sysbox-runc` → `runsc` → plain runc (`""`).
+1. `detect_dind_runtime()` — a sandboxed runtime if the host offers one, else plain runc (`""`).
 2. `dind_create_args()` builds the `docker run -d` arguments: project labels,
    `pia-role=dind`, `pia-parent`, `pia-dind-mounts=<workspace>`, the runtime
    (or `--privileged` on plain runc, see below), the optional `--docker-mount` bind,
@@ -255,7 +255,7 @@ short of giving them one.
 What the rule is not: a containment boundary the daemon's owner cannot undo.
 It is a route rule inside a namespace the agent's own daemon controls, and on
 plain runc that daemon is host-kernel root (issue #34 covers that blast radius).
-Where a sysbox or gVisor runtime exists it is the boundary, and the insert may be
+Where a sandboxed runtime exists it is the boundary, and the insert may be
 refused there for lack of `CAP_NET_ADMIN` — which is a warning, not a refusal,
 precisely because the runtime already contains what the fence would.
 
@@ -295,8 +295,8 @@ crun 1.31):
   (proc-safety).
 - An enumerated-caps configuration was tried first and runs **zero** nested
   containers on such hosts. `--privileged` is the documented upstream dind
-  requirement and the only thing that works; pia prints a loud warning when
-  it falls back to it. With sysbox/gVisor present the daemon runs
+  requirement and the only thing that works; pia prints a one-line warning when
+  it falls back to it. With a sandboxed runtime present the daemon runs
   unprivileged on that runtime instead.
 
 **Revive vs recreate.** Binds are frozen at creation, and a daemon's writable
@@ -577,7 +577,7 @@ runtime pia auto-detects:
 
 | Host runtime | Daemon | Reach of nested root | Boundary |
 |---|---|---|---|
-| **sysbox / gVisor** | unprivileged, Docker default caps + seccomp, inherited downward and unwidenable | the daemon's own namespaces only; host filesystem, socket, processes, other sessions unreachable | **real boundary** |
+| **A sandboxed runtime** | unprivileged, Docker default caps + seccomp, inherited downward and unwidenable | the daemon's own namespaces only; host filesystem, socket, processes, other sessions unreachable | **real boundary** |
 | **plain runc (incl. Docker Desktop)** | `--privileged` + guard | walk-in escapes refused by the guard; remaining routes are kernel / dockerd / containerd / runc CVEs, plus DoS and the workspace | hardening; hostile input belongs in no-`--docker` |
 
 Check what your host actually enforces:
@@ -603,7 +603,7 @@ install, from a client holding **nothing but the daemon's TCP API**:
   The escape therefore never reaches "macOS root" (no keychain, no host
   processes), but it does reach every file in the shared folders, which for
   most users includes the entire home directory.
-- There is neither sysbox nor gVisor for Docker Desktop, so no strong dind
+- No sandboxed runtime exists for Docker Desktop, so no strong dind
   boundary exists there; the guard raises hostile-input requirements from
   "nothing" to "a privilege-escalation exploit".
 
@@ -657,7 +657,7 @@ install, from a client holding **nothing but the daemon's TCP API**:
 - **Nested cgroups sit under the privileged daemon's cgroup root.** The
   self-move into the daemon's allow-all cgroup that defeats the device
   filter requires filesystem reach into the daemon — reach the kernel-pinned
-  binds refuse; on sysbox/gVisor the daemon is not privileged so the route
+  binds refuse; on a sandboxed runtime the daemon is not privileged so the route
   does not exist. A dedicated deny-all device subtree would close it
   structurally — open follow-up. User-namespace remapping is the follow-up
   that strengthens this mode.
@@ -672,7 +672,8 @@ install, from a client holding **nothing but the daemon's TCP API**:
   the agent's filesystem" was disproven on repro: extracting the archive and
   READING the links resolves them against the extractor's own root — plain tar
   semantics, reader-side, not daemon-side.
-- **`--docker-host` is host root by design.** The banner is a speed bump.
+- **`--docker-host` is host root by design.** The one-line warning is a speed
+  bump; `pia doctor` names the exposure per container.
   Authz plugins on the host daemon are hardening only (they fail open).
 - The **agent container's own** mounts (workspace, `--ssh` agent) are not
   protected by any daemon mode: mode choice bounds what *build workloads* can

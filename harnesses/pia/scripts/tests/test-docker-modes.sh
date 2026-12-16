@@ -47,6 +47,10 @@ eval "$(grep '^DOCTOR_INFERENCE_NAME=' "$AGENTS")"
 eval "$(sed -n '/^doctor_finding()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^container_on_network()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^doctor_network()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^doctor_exposure()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^warn_ssh_forward()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^docker_socket_banner()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_mount_banner()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_fence_present()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^apply_dind_fence()/,/^}/p' "$AGENTS")"
@@ -261,10 +265,105 @@ WARN_OUT="$(bash -c '
     tar(){ cat; }
     log_warn(){ echo "W: $*"; }
     warn_dind_dead pia-fakeagent' 2>&1)"
-if echo "$WARN_OUT" | grep -q "BY DESIGN" && echo "$WARN_OUT" | grep -q "pia dindlog fakeagent"; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dead-daemon warning names kill switch and 'pia dindlog'"; PASS=$((PASS + 1))
+if echo "$WARN_OUT" | grep -q "BY DESIGN" && echo "$WARN_OUT" | grep -q "pia dindlog fakeagent" \
+   && echo "$WARN_OUT" | grep -q "docker start pia-fakeagent-dind && docker restart pia-fakeagent" \
+   && [ "$(printf '%s\n' "$WARN_OUT" | grep -c '^W:')" -eq 1 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dead-daemon warning is one line naming kill switch, 'pia dindlog', and recovery"; PASS=$((PASS + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dead-daemon warning incomplete (got: $WARN_OUT)"; FAIL=$((FAIL + 1))
+fi
+
+capture_fn docker_socket_banner pia-fake
+assert_output_contains "--docker-host session 'pia-fake': THIS SESSION IS HOST-ROOT-EQUIVALENT" "$CAPTURED_OUTPUT" "socket warning names mode and consequence"
+assert_output_contains "run 'pia doctor' for details" "$CAPTURED_OUTPUT" "socket warning points at the detail sink"
+assert_output_not_contains "────" "$CAPTURED_OUTPUT" "socket warning prints no frame"
+if [ "$(printf '%s\n' "$CAPTURED_OUTPUT" | grep -c '^\[WARN\]')" -eq 1 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: socket warning is one line"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: socket warning not one line (got: $CAPTURED_OUTPUT)"; FAIL=$((FAIL + 1))
+fi
+
+capture_fn dind_mount_banner pia-fake /host/ws
+assert_output_contains "--docker-mount session 'pia-fake': the throwaway daemon can read and WRITE '/host/ws'" "$CAPTURED_OUTPUT" "mount warning names mode, container, and path"
+assert_output_contains "run 'pia doctor' for details" "$CAPTURED_OUTPUT" "mount warning points at the detail sink"
+assert_output_not_contains "────" "$CAPTURED_OUTPUT" "mount warning prints no frame"
+if [ "$(printf '%s\n' "$CAPTURED_OUTPUT" | grep -c '^\[WARN\]')" -eq 1 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: mount warning is one line"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: mount warning not one line (got: $CAPTURED_OUTPUT)"; FAIL=$((FAIL + 1))
+fi
+
+container_ssh_mount() { echo "/fwd.sock"; }
+ssh_forward_alive() { return 1; }
+capture_fn warn_ssh_forward pia-fake
+assert_output_contains "pia restart pia-fake --ssh" "$CAPTURED_OUTPUT" "ssh warning carries its repair command"
+assert_output_not_contains "pia doctor" "$CAPTURED_OUTPUT" "ssh warning does not point at a report that lacks the finding"
+if [ "$(printf '%s\n' "$CAPTURED_OUTPUT" | grep -c '^\[WARN\]')" -eq 1 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: ssh warning is one line"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ssh warning not one line (got: $CAPTURED_OUTPUT)"; FAIL=$((FAIL + 1))
+fi
+unset -f container_ssh_mount ssh_forward_alive
+
+runc_warn="$(sed -n '/^start_dind_sibling()/,/^}/p' "$AGENTS" | grep 'SHARES THE HOST KERNEL')"
+if [ "$(printf '%s\n' "$runc_warn" | grep -c .)" -eq 1 ] \
+   && echo "$runc_warn" | grep -q "SHARES THE HOST KERNEL; run 'pia doctor' for details"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: plain-runc warning is one line pointing at the detail sink"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: plain-runc warning not one line (got: $runc_warn)"; FAIL=$((FAIL + 1))
+fi
+
+dead_fallback="$(bash -c '
+    eval "$(awk "/^warn_dind_dead\(\)/,/^}/" "'"$AGENTS"'")"
+    container_exists(){ return 0; }
+    container_is_running(){ case "$1" in *-dind) return 1;; *) return 0;; esac; }
+    dind_name_for(){ echo "$1-dind"; }
+    docker(){ return 1; }
+    tar(){ cat; }
+    log_warn(){ echo "W: $*"; }
+    warn_dind_dead pia-fakeagent' 2>&1)"
+if [ "$(printf '%s\n' "$dead_fallback" | grep -c '^W:')" -eq 1 ] \
+   && echo "$dead_fallback" | grep -q "stopped or crashed" \
+   && echo "$dead_fallback" | grep -q "docker start pia-fakeagent-dind && docker restart pia-fakeagent"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dead-daemon line still renders with the fallback reason when the guard log cannot be read"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dead-daemon fallback line (got: $dead_fallback)"; FAIL=$((FAIL + 1))
+fi
+doctor_findings_order="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_finding\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^cmd_doctor\(\)/,/^}/" "$AGENTS")"
+    doctor_network(){ doctor_finding "net-area finding"; }
+    doctor_exposure(){ doctor_finding "exp-area finding"; }
+    docker(){ return 0; }
+    cmd_doctor' 2>&1)"
+doctor_findings_rc=$?
+if echo "$doctor_findings_order" | grep -qF "net-area finding" \
+   && echo "$doctor_findings_order" | grep -qF "exp-area finding" \
+   && [ "$(echo "$doctor_findings_order" | grep -nF 'finding' | head -1 | cut -d: -f1)" -lt "$(echo "$doctor_findings_order" | grep -nF 'exp-area' | cut -d: -f1)" ] \
+   && echo "$doctor_findings_order" | grep -qF "2 finding(s) above." \
+   && [ "$doctor_findings_rc" -eq 1 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: bare 'doctor' runs network before exposure, counts both areas, exits non-zero"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: bare doctor findings flow (got: $doctor_findings_order)"; FAIL=$((FAIL + 1))
+fi
+doctor_healthy="$(AGENTS="$AGENTS" NETWORK_NAME="$NETWORK_NAME" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^cmd_doctor\(\)/,/^}/" "$AGENTS")"
+    doctor_network(){ :; }
+    doctor_exposure(){ :; }
+    docker(){ return 0; }
+    cmd_doctor; echo "exit=$?"' 2>&1)"
+if echo "$doctor_healthy" | grep -qF "No findings" \
+   && echo "$doctor_healthy" | grep -qF "exposes the host" \
+   && echo "$doctor_healthy" | grep -qF "exit=0"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: bare 'doctor' prints the healthy line naming both areas and exits 0"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: bare doctor healthy report (got: $doctor_healthy)"; FAIL=$((FAIL + 1))
 fi
 
 MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="dind"
@@ -420,6 +519,70 @@ unset -f install_dind_fence detect_dind_runtime
 eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^detect_dind_runtime()/,/^}/p' "$AGENTS")"
 
+pia_ps() { printf 'id1\tpia-exp-socket\tUp\nid2\tpia-exp-mount\tUp\nid3\tpia-exp-dind\tUp\nid4\tpia-exp-pipe\tUp\n'; }
+container_run_config() { case "$1" in pia-exp-socket) printf '/x\nyes\nsocket\n' ;; pia-exp-mount) printf '/host/ws\n\ndind-mount\n' ;; pia-exp-pipe) printf '/tmp/a|b\n\ndind-mount\n' ;; *) printf '/host/ws\n\ndind\n' ;; esac; }
+dind_siblings_for() { echo "pia-exp-dind-dind"; }
+detect_dind_runtime() { echo ""; }
+container_is_running() { return 0; }
+DOCTOR_FINDINGS=0
+capture_fn doctor_exposure
+if [ "$DOCTOR_FINDINGS" -eq 4 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: exposure area finds all four exposed states"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: exposure findings (got $DOCTOR_FINDINGS, out='$CAPTURED_OUTPUT')"; FAIL=$((FAIL + 1))
+fi
+assert_output_contains "exposes '/tmp/a|b' read-write" "$CAPTURED_OUTPUT" "a workspace path containing the old field separator is still reported"
+assert_output_contains "Container 'pia-exp-socket' mounts the host Docker socket (--docker-host)" "$CAPTURED_OUTPUT" "the socket finding names container and mode"
+assert_output_contains "recreate without '--docker-host'" "$CAPTURED_OUTPUT" "the socket finding names its remedy"
+assert_output_contains "exposes '/host/ws' read-write" "$CAPTURED_OUTPUT" "the mount finding names the exposed path"
+assert_output_contains "Container 'pia-exp-dind' runs nested containers through 'pia-exp-dind-dind' on plain runc" "$CAPTURED_OUTPUT" "the runc finding names daemon and container"
+assert_output_contains "SHARES THE HOST KERNEL" "$CAPTURED_OUTPUT" "the runc finding names the consequence"
+detect_dind_runtime() { echo "sysbox-runc"; }
+DOCTOR_FINDINGS=0
+capture_fn doctor_exposure
+if [ "$DOCTOR_FINDINGS" -eq 3 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a sandboxed host runtime clears only the plain-runc finding"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: sandboxed runtime handling (got $DOCTOR_FINDINGS, out='$CAPTURED_OUTPUT')"; FAIL=$((FAIL + 1))
+fi
+assert_output_not_contains "runs nested containers through" "$CAPTURED_OUTPUT" "the runc finding is gone under a sandboxed runtime"
+detect_dind_runtime() { echo ""; }
+container_is_running() { return 1; }
+DOCTOR_FINDINGS=0
+capture_fn doctor_exposure
+if [ "$DOCTOR_FINDINGS" -eq 3 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a stopped daemon silences only the finding it cannot determine"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: stopped-daemon handling (got $DOCTOR_FINDINGS, out='$CAPTURED_OUTPUT')"; FAIL=$((FAIL + 1))
+fi
+unset -f pia_ps container_run_config dind_siblings_for detect_dind_runtime container_is_running
+eval "$(sed -n '/^container_is_running()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^detect_dind_runtime()/,/^}/p' "$AGENTS")"
+
+crc_pipe="$(AGENTS="$AGENTS" bash -c '
+    eval "$(sed -n "/^container_run_config()/,/^}/p" "$AGENTS")"
+    container_ssh_mount(){ echo ""; }
+    dind_siblings_for(){ echo "pia-pipe-dind"; }
+    docker(){
+        case "$*" in
+            *.Config.Env*) printf "DOCKER_HOST=tcp://127.0.0.1:2375\n" ;;
+            *.Destination*) echo "/tmp/a|b" ;;
+            *pia-dind-mounts*) echo "/tmp/a|b" ;;
+            *) echo "" ;;
+        esac
+    }
+    container_run_config pia-pipe' 2>&1)"
+if [ "$(printf '%s\n' "$crc_pipe" | sed -n 1p)" = "/tmp/a|b" ] \
+   && [ "$(printf '%s\n' "$crc_pipe" | sed -n 3p)" = "dind-mount" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: container_run_config carries a workspace path containing '|' intact"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: container_run_config pipe path (got: $(printf '%s' "$crc_pipe" | tr '\n' '/'))"; FAIL=$((FAIL + 1))
+fi
+dead_daemon_out="$(DOCKER_HOST=tcp://127.0.0.1:1 timeout "$CAPTURE_TIMEOUT" bash "$AGENTS" doctor < /dev/null 2>&1)"
+dead_daemon_rc=$?
+assert_exit_code 1 "$dead_daemon_rc" "'pia doctor' with an unreachable daemon exits non-zero"
+assert_output_contains "Cannot reach the Docker daemon" "$dead_daemon_out" "'pia doctor' with an unreachable daemon says why instead of falling silent"
+
 if docker compose version > /dev/null 2>&1; then
     for svc in github-proxy odoo-proxy tasks-server llm-proxy thunderbird-proxy; do
         render="$(env -i PATH="$PATH" docker compose -f "$REPO_ROOT/servers/$svc/docker/docker-compose.yml" config 2>/dev/null)"
@@ -498,6 +661,13 @@ capture_output ask "hello there" --docker-host
 assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker-host must refuse"
 assert_output_contains "Refusing '--docker-host'" "$CAPTURED_OUTPUT" "ask --docker-host explains the refusal"
 
+capture_output doctor fix exposure
+assert_exit_code 1 "$CAPTURED_EXIT" "'doctor fix exposure' must refuse — the exposure area has no fixer"
+assert_output_contains "Unknown fix area: exposure" "$CAPTURED_OUTPUT" "the unknown-fix error stays accurate"
+capture_output doctor exposure
+assert_exit_code 1 "$CAPTURED_EXIT" "'doctor exposure' must refuse — bare doctor runs every area"
+assert_output_contains "Unknown 'doctor' argument: exposure" "$CAPTURED_OUTPUT" "the unknown-area error names the argument"
+
 capture_output ask "hello there" --docker=bogus
 assert_exit_code 1 "$CAPTURED_EXIT" "ask --docker=bogus (retired syntax) must refuse"
 assert_output_contains "no longer exists" "$CAPTURED_OUTPUT" "ask --docker=bogus points at the new flags"
@@ -555,6 +725,21 @@ fi
 # --- SECTION: docker (real throwaway-daemon lifecycle) -----------------------
 
 if should_run_section docker; then
+
+docker pull -q alpine:latest > /dev/null 2>&1 || true
+docker rm -f pia-qa-expose > /dev/null 2>&1 || true
+docker run -d --name pia-qa-expose -v /var/run/docker.sock:/var/run/docker.sock alpine:latest sleep 600 > /dev/null
+register_test_container pia-qa-expose
+capture_output doctor
+assert_exit_code 1 "$CAPTURED_EXIT" "'pia doctor' exits non-zero with a socket-mounted agent"
+assert_output_contains "pia-qa-expose' mounts the host Docker socket" "$CAPTURED_OUTPUT" "'pia doctor' finds a real socket exposure"
+docker stop pia-qa-expose > /dev/null 2>&1 || true
+capture_output doctor
+assert_output_not_contains "pia-qa-expose' mounts the host Docker socket" "$CAPTURED_OUTPUT" "'pia doctor' stays silent about a stopped exposed container"
+docker start pia-qa-expose > /dev/null 2>&1 || true
+capture_output doctor
+assert_output_contains "pia-qa-expose' mounts the host Docker socket" "$CAPTURED_OUTPUT" "'pia doctor' finds the exposure again once the container runs"
+docker rm -f pia-qa-expose > /dev/null 2>&1 || true
 
 DIND_TEST_IMAGE="${DIND_IMAGE_DEFAULT}:guard-v${NESTED_GUARD_VERSION}"
 if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
