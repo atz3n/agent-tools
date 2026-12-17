@@ -119,6 +119,7 @@ pia urls myproj --all        # every logged request instead of the aggregate
 - `pia ask -m <dir>` mounts `<dir>` as `/workspace` in the throwaway container. The agent runs as root, so what it writes there is root-owned on the host. A **named** container's workspace was fixed at creation, so `-m` there is refused — recreate it with `pia restart <NAME> -m <dir>`.
 - **`--ssh` forwards a socket file, and a socket file outlives its agent.** If the host agent restarts, the container keeps the dead one and nothing inside can repair it; `pia` therefore knocks (`ssh-add -l`, time-bounded) at creation and before every session, and `pia restart NAME --ssh` re-binds the forward.
 - Every pi session and shell gets `PIA_CONTAINER_NAME`, resolved at exec time, so it survives `rename`/`keep`/`unkeep` (a rename *during* a session shows up in the next one). It overrides a creation-time `-e PIA_CONTAINER_NAME`, and pi's footer shows it.
+- pi's footer also shows the container's **active run flags** beside the name — `pia-proj · mount ssh docker-host`. `PIA_CONTAINER_FLAGS` is derived at exec time from live Docker state (not from launch labels, so even containers created by an older `pia` report their real flags), in the canonical order `mount ssh docker docker-mount docker-host`; comma-separated in the variable, spaces in the footer, absent entirely when no flag is active. Like the name it is snapshotted when the session starts (`pia restart` changes show in the next session) and overrides a creation-time `-e PIA_CONTAINER_FLAGS`. `--docker-mount` reads as `docker` after a `pia rename` — the dind sibling's parent label keeps the old name.
 - Sessions live inside the container: deleting the container deletes the session.
 
 ## Testing
@@ -127,7 +128,7 @@ pia urls myproj --all        # every logged request instead of the aggregate
 cd scripts
 bash run-tests.sh                      # everything, including slow real-Docker tests
 bash run-tests.sh run stop list        # only these commands
-bash run-tests.sh extensions           # node unit tests (also: node --test extensions/__test__/)
+bash run-tests.sh extensions           # node unit tests (also: node --test "extensions/__test__/*.mjs")
 ```
 
 Test containers (`pia-test-*`) are cleaned up when the runner exits, even on failure or interrupt; real containers are never touched. Each test registers the exact names it creates, so random-named containers are removed by name, with a pattern sweep only as a fallback.
