@@ -48,6 +48,13 @@ eval "$(sed -n '/^doctor_finding()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^container_on_network()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^doctor_network()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^doctor_exposure()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^doctor_ssh()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^doctor_dind()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^doctor_guard()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^doctor_docker_socket()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^doctor_runtime()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_api_answering()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^container_ssh_mount()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^warn_ssh_forward()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^docker_socket_banner()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_mount_banner()/,/^}/p' "$AGENTS")"
@@ -267,8 +274,9 @@ WARN_OUT="$(bash -c '
     warn_dind_dead pia-fakeagent' 2>&1)"
 if echo "$WARN_OUT" | grep -q "BY DESIGN" && echo "$WARN_OUT" | grep -q "pia dindlog fakeagent" \
    && echo "$WARN_OUT" | grep -q "docker start pia-fakeagent-dind && docker restart pia-fakeagent" \
+   && echo "$WARN_OUT" | grep -q "run 'pia doctor' for details" \
    && [ "$(printf '%s\n' "$WARN_OUT" | grep -c '^W:')" -eq 1 ]; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dead-daemon warning is one line naming kill switch, 'pia dindlog', and recovery"; PASS=$((PASS + 1))
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dead-daemon warning is one line naming kill switch, 'pia dindlog', recovery, and the detail sink"; PASS=$((PASS + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dead-daemon warning incomplete (got: $WARN_OUT)"; FAIL=$((FAIL + 1))
 fi
@@ -297,7 +305,7 @@ container_ssh_mount() { echo "/fwd.sock"; }
 ssh_forward_alive() { return 1; }
 capture_fn warn_ssh_forward pia-fake
 assert_output_contains "pia restart pia-fake --ssh" "$CAPTURED_OUTPUT" "ssh warning carries its repair command"
-assert_output_not_contains "pia doctor" "$CAPTURED_OUTPUT" "ssh warning does not point at a report that lacks the finding"
+assert_output_contains "run 'pia doctor' for details" "$CAPTURED_OUTPUT" "ssh warning points at the detail sink"
 if [ "$(printf '%s\n' "$CAPTURED_OUTPUT" | grep -c '^\[WARN\]')" -eq 1 ]; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: ssh warning is one line"; PASS=$((PASS + 1))
 else
@@ -337,15 +345,18 @@ doctor_findings_order="$(AGENTS="$AGENTS" bash -c '
     eval "$(awk "/^cmd_doctor\(\)/,/^}/" "$AGENTS")"
     doctor_network(){ doctor_finding "net-area finding"; }
     doctor_exposure(){ doctor_finding "exp-area finding"; }
+    doctor_ssh(){ doctor_finding "ssh-area finding"; }
+    doctor_dind(){ doctor_finding "dind-area finding"; }
+    doctor_guard(){ doctor_finding "guard-area finding"; }
+    doctor_docker_socket(){ doctor_finding "sock-area finding"; }
+    doctor_runtime(){ doctor_finding "rt-area finding"; }
     docker(){ return 0; }
     cmd_doctor' 2>&1)"
 doctor_findings_rc=$?
-if echo "$doctor_findings_order" | grep -qF "net-area finding" \
-   && echo "$doctor_findings_order" | grep -qF "exp-area finding" \
-   && [ "$(echo "$doctor_findings_order" | grep -nF 'finding' | head -1 | cut -d: -f1)" -lt "$(echo "$doctor_findings_order" | grep -nF 'exp-area' | cut -d: -f1)" ] \
-   && echo "$doctor_findings_order" | grep -qF "2 finding(s) above." \
+if [ "$(printf '%s\n' "$doctor_findings_order" | grep -nF 'area finding' | cut -d: -f1 | tr '\n' ',')" = "1,2,3,4,5,6,7," ] \
+   && echo "$doctor_findings_order" | grep -qF "7 finding(s) above." \
    && [ "$doctor_findings_rc" -eq 1 ]; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: bare 'doctor' runs network before exposure, counts both areas, exits non-zero"; PASS=$((PASS + 1))
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: bare 'doctor' runs all seven areas in order, counts them, exits non-zero"; PASS=$((PASS + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: bare doctor findings flow (got: $doctor_findings_order)"; FAIL=$((FAIL + 1))
 fi
@@ -356,14 +367,358 @@ doctor_healthy="$(AGENTS="$AGENTS" NETWORK_NAME="$NETWORK_NAME" bash -c '
     eval "$(awk "/^cmd_doctor\(\)/,/^}/" "$AGENTS")"
     doctor_network(){ :; }
     doctor_exposure(){ :; }
+    doctor_ssh(){ :; }
+    doctor_dind(){ :; }
+    doctor_guard(){ :; }
+    doctor_docker_socket(){ :; }
+    doctor_runtime(){ :; }
     docker(){ return 0; }
     cmd_doctor; echo "exit=$?"' 2>&1)"
 if echo "$doctor_healthy" | grep -qF "No findings" \
-   && echo "$doctor_healthy" | grep -qF "exposes the host" \
+   && echo "$doctor_healthy" | grep -qF "the network is healthy and no running session needs repair" \
    && echo "$doctor_healthy" | grep -qF "exit=0"; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: bare 'doctor' prints the healthy line naming both areas and exits 0"; PASS=$((PASS + 1))
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: bare 'doctor' prints the area-agnostic healthy line and exits 0"; PASS=$((PASS + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: bare doctor healthy report (got: $doctor_healthy)"; FAIL=$((FAIL + 1))
+fi
+
+doctor_ssh_out="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_finding\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_ssh\(\)/,/^}/" "$AGENTS")"
+    DOCTOR_FINDINGS=0
+    pia_ps(){ printf "id1\tpia-ssh-dead\tUp\n"; }
+    container_ssh_mount(){ echo "/fwd.sock"; }
+    ssh_forward_alive(){ return 1; }
+    ssh_agent_alive(){ return 1; }
+    SSH_AUTH_SOCK="" doctor_ssh
+    echo "findings=$DOCTOR_FINDINGS"' 2>&1)"
+if echo "$doctor_ssh_out" | grep -qF "Container 'pia-ssh-dead' has a dead ssh-agent forward" \
+   && echo "$doctor_ssh_out" | grep -qF "'pia doctor fix ssh'" \
+   && echo "$doctor_ssh_out" | grep -qF "will fail until one does" \
+   && echo "$doctor_ssh_out" | grep -qF "findings=2"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: ssh area finds the dead forward and adds the host qualifier"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ssh area (got: $doctor_ssh_out)"; FAIL=$((FAIL + 1))
+fi
+doctor_ssh_alive_host="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_finding\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_ssh\(\)/,/^}/" "$AGENTS")"
+    DOCTOR_FINDINGS=0
+    pia_ps(){ printf "id1\tpia-ssh-dead\tUp\n"; }
+    container_ssh_mount(){ echo "/fwd.sock"; }
+    ssh_forward_alive(){ return 1; }
+    ssh_agent_alive(){ return 0; }
+    SSH_AUTH_SOCK=/fwd/agent.sock doctor_ssh
+    echo "findings=$DOCTOR_FINDINGS"' 2>&1)"
+if [ "$(printf '%s\n' "$doctor_ssh_alive_host" | grep -c 'finding')" -eq 1 ] \
+   && ! echo "$doctor_ssh_alive_host" | grep -qF "will fail until one does"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a live host agent keeps the ssh qualifier out of the report"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ssh area with live host agent (got: $doctor_ssh_alive_host)"; FAIL=$((FAIL + 1))
+fi
+
+doctor_dind_out="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_finding\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_dind\(\)/,/^}/" "$AGENTS")"
+    DOCTOR_FINDINGS=0
+    pia_ps(){ printf "id1\tpia-dead-a\tUp\nid2\tpia-deaf-a\tUp\nid3\tpia-ok-a\tUp\n"; }
+    container_run_config(){ case "$1" in *dead*|*deaf*|*ok*) printf "\n\ndind\n";; esac; }
+    dind_siblings_for(){ echo "$1-dind"; }
+    container_is_running(){ case "$1" in pia-dead-a-dind) return 1;; *) return 0;; esac; }
+    dind_api_answering(){ case "$1" in pia-deaf-a-dind) return 1;; *) return 0;; esac; }
+    doctor_dind
+    echo "findings=$DOCTOR_FINDINGS"' 2>&1)"
+if echo "$doctor_dind_out" | grep -qF "Daemon 'pia-dead-a-dind' is stopped while 'pia-dead-a' runs" \
+   && echo "$doctor_dind_out" | grep -qF "Daemon 'pia-deaf-a-dind' is running but its API is not answering" \
+   && echo "$doctor_dind_out" | grep -qF "'pia doctor fix dind'" \
+   && echo "$doctor_dind_out" | grep -qF "findings=2"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: dind area finds dead and deaf daemons, stays silent on the healthy pair"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: dind area (got: $doctor_dind_out)"; FAIL=$((FAIL + 1))
+fi
+
+doctor_guard_out="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_finding\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_guard\(\)/,/^}/" "$AGENTS")"
+    DOCTOR_FINDINGS=0
+    pia_ps(){ printf "id1\tpia-stale-a\tUp\nid2\tpia-current-a\tUp\n"; }
+    dind_siblings_for(){ echo "$1-dind"; }
+    container_is_running(){ return 0; }
+    dind_guard_current(){ case "$1" in pia-current-a-dind) return 0;; *) return 1;; esac; }
+    doctor_guard
+    echo "findings=$DOCTOR_FINDINGS"' 2>&1)"
+if echo "$doctor_guard_out" | grep -qF "Daemon 'pia-stale-a-dind' does not carry the current guard policy" \
+   && echo "$doctor_guard_out" | grep -qF "every image inside is lost" \
+   && echo "$doctor_guard_out" | grep -qF "filesystem reset; the pi conversation carries over" \
+   && echo "$doctor_guard_out" | grep -qF "findings=1"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: guard area names the stale daemon and states the repair's full cost"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: guard area (got: $doctor_guard_out)"; FAIL=$((FAIL + 1))
+fi
+
+doctor_sock_out="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_finding\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_docker_socket\(\)/,/^}/" "$AGENTS")"
+    DOCTOR_FINDINGS=0
+    MISSING="$(mktemp -u)"
+    LIVE_SOCK="$(mktemp)"
+    pia_ps(){ printf "id1\tpia-gone-s\tUp\nid2\tpia-live-s\tUp\nid3\tpia-plain\tUp\n"; }
+    container_run_config(){ case "$1" in pia-gone-s|pia-live-s) printf "\n\nsocket\n";; *) printf "\n\n\n";; esac; }
+    docker(){ case "$*" in *"pia-gone-s"*) echo "$MISSING";; *) echo "$LIVE_SOCK";; esac; }
+    doctor_docker_socket
+    echo "findings=$DOCTOR_FINDINGS"' 2>&1)"
+if echo "$doctor_sock_out" | grep -qF "mounts Docker socket" \
+   && echo "$doctor_sock_out" | grep -qF "no longer exists" \
+   && echo "$doctor_sock_out" | grep -qF "DOCKER_SOCKET pointing at the real socket, or without '--docker-host'" \
+   && echo "$doctor_sock_out" | grep -qF "findings=1"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: docker-socket area reports only the vanished host socket and names both manual repairs"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: docker-socket area (got: $doctor_sock_out)"; FAIL=$((FAIL + 1))
+fi
+
+doctor_rt_out="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_finding\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_runtime\(\)/,/^}/" "$AGENTS")"
+    DOCTOR_FINDINGS=0
+    detect_dind_runtime(){ echo ""; }
+    doctor_runtime
+    echo "findings=$DOCTOR_FINDINGS"' 2>&1)"
+if echo "$doctor_rt_out" | grep -qF "No sandboxed container runtime exists on this host" \
+   && echo "$doctor_rt_out" | grep -qF "SHARE THE HOST KERNEL" \
+   && echo "$doctor_rt_out" | grep -qF "findings=1" \
+   && ! echo "$doctor_rt_out" | grep -qiE "sysbox|runsc|gvisor"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: runtime area is one host line and names no runtime (#38)"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: runtime area (got: $doctor_rt_out)"; FAIL=$((FAIL + 1))
+fi
+doctor_rt_sandboxed="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_finding\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_runtime\(\)/,/^}/" "$AGENTS")"
+    DOCTOR_FINDINGS=0
+    detect_dind_runtime(){ echo "some-sandbox"; }
+    doctor_runtime
+    echo "findings=$DOCTOR_FINDINGS"' 2>&1)"
+if echo "$doctor_rt_sandboxed" | grep -qF "findings=0"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a sandboxed runtime clears the runtime area"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: runtime area on a sandboxed host (got: $doctor_rt_sandboxed)"; FAIL=$((FAIL + 1))
+fi
+
+doctor_refusals="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^DOCTOR_FINDINGS=" "$AGENTS")"
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^cmd_doctor\(\)/,/^}/" "$AGENTS")"
+    docker(){ return 0; }
+    ( cmd_doctor fix docker-socket ); echo "rc=$?"
+    ( cmd_doctor fix runtime ); echo "rc=$?"
+    ( cmd_doctor fix bogus ); echo "rc=$?"' 2>&1)"
+if echo "$doctor_refusals" | grep -qF "Fix area 'docker-socket' is report-only" \
+   && echo "$doctor_refusals" | grep -qF "Fix area 'runtime' is report-only" \
+   && echo "$doctor_refusals" | grep -qF "Unknown fix area: bogus. Fixable: network, ssh, dind, guard. Report-only: docker-socket, runtime." \
+   && [ "$(printf '%s\n' "$doctor_refusals" | grep -c 'rc=1')" -eq 3 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: report-only refusals and the unknown-area listing all exit 1"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fix dispatch (got: $doctor_refusals)"; FAIL=$((FAIL + 1))
+fi
+
+FIX_SSH_MARKER="$(mktemp -u)"
+fix_ssh_refusal="$(AGENTS="$AGENTS" MARKER="$FIX_SSH_MARKER" bash -c '
+    eval "$(grep "^IMAGE_NAME=" "$AGENTS")"
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_warn\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_fix_ssh\(\)/,/^}/" "$AGENTS")"
+    ssh_agent_alive(){ return 1; }
+    docker(){ return 0; }
+    pia_ps(){ printf "id1\tpia-a\tUp\n"; }
+    container_ssh_mount(){ echo /sock; }
+    ssh_forward_alive(){ return 1; }
+    recreate_container(){ : > "$MARKER"; }
+    doctor_fix_ssh; echo "rc=$?"' 2>&1)"
+if echo "$fix_ssh_refusal" | grep -qF "nothing was touched" \
+   && echo "$fix_ssh_refusal" | grep -qF "rc=1" \
+   && [ ! -e "$FIX_SSH_MARKER" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'fix ssh' with a dead host agent destroys nothing and exits 1"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'fix ssh' refusal path (got: $fix_ssh_refusal, marker=$([ -e "$FIX_SSH_MARKER" ] && echo fired || echo clean))"; FAIL=$((FAIL + 1))
+fi
+rm -f "$FIX_SSH_MARKER"
+
+fix_ssh_run="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^IMAGE_NAME=" "$AGENTS")"
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_warn\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_fix_ssh\(\)/,/^}/" "$AGENTS")"
+    ssh_agent_alive(){ return 0; }
+    docker(){ return 0; }
+    pia_ps(){ printf "id1\tpia-a\tUp\nid2\tpia-b\tUp\nid3\tpia-alive\tUp\n"; }
+    container_ssh_mount(){ echo /sock; }
+    ssh_forward_alive(){ case "$1" in pia-alive) return 0;; *) return 1;; esac; }
+    container_exists(){ [ "$1" != "pia-gone" ]; }
+    REBOUND=""
+    recreate_container(){ REBOUND="$REBOUND $1"; }
+    SSH_AUTH_SOCK=/host/agent.sock doctor_fix_ssh
+    echo "rc=$?"
+    echo "rebound=$REBOUND"' 2>&1)"
+if echo "$fix_ssh_run" | grep -qF "About to re-bind the ssh forward of: pia-a pia-b" \
+   && echo "$fix_ssh_run" | grep -qF "Reset by the re-bind" \
+   && echo "$fix_ssh_run" | grep -qF "rebound= pia-a pia-b" \
+   && echo "$fix_ssh_run" | grep -qF "rc=0"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'fix ssh' names every target before touching any, then re-binds only the dead ones"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'fix ssh' repair path (got: $fix_ssh_run)"; FAIL=$((FAIL + 1))
+fi
+fix_ssh_again="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^IMAGE_NAME=" "$AGENTS")"
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_warn\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_fix_ssh\(\)/,/^}/" "$AGENTS")"
+    ssh_agent_alive(){ return 0; }
+    docker(){ return 0; }
+    pia_ps(){ printf "id1\tpia-a\tUp\n"; }
+    container_ssh_mount(){ echo /sock; }
+    ssh_forward_alive(){ return 0; }
+    recreate_container(){ echo MUTATED; }
+    SSH_AUTH_SOCK=/host/agent.sock doctor_fix_ssh; echo "rc=$?"' 2>&1)"
+if echo "$fix_ssh_again" | grep -qF "Nothing to fix" \
+   && echo "$fix_ssh_again" | grep -qF "rc=0" \
+   && ! echo "$fix_ssh_again" | grep -qF MUTATED; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'fix ssh' is idempotent — a clean host fixes nothing"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'fix ssh' idempotence (got: $fix_ssh_again)"; FAIL=$((FAIL + 1))
+fi
+
+fix_dind_run="$(AGENTS="$AGENTS" bash -c '
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_warn\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_fix_dind\(\)/,/^}/" "$AGENTS")"
+    ACTIONS=""
+    pia_ps(){ printf "id1\tpia-a\tUp\nid2\tpia-b\tUp\nid3\tpia-c\tUp\n"; }
+    container_run_config(){ printf "\n\ndind\n"; }
+    dind_siblings_for(){ echo "$1-dind"; }
+    container_exists(){ return 0; }
+    container_is_running(){ case "$1" in pia-a-dind) return 1;; *) return 0;; esac; }
+    dind_api_answering(){ case "$1" in pia-b-dind) return 1;; *) return 0;; esac; }
+    docker(){ ACTIONS="$ACTIONS $1:$2"; }
+    wait_dind_ready(){ return 0; }
+    apply_dind_fence(){ return 0; }
+    doctor_fix_dind
+    echo "rc=$?"
+    echo "actions=$ACTIONS"' 2>&1)"
+if echo "$fix_dind_run" | grep -qF "About to revive the daemons of: pia-a pia-b" \
+   && echo "$fix_dind_run" | grep -qF "actions= start:pia-a-dind restart:pia-a restart:pia-b-dind restart:pia-b" \
+   && echo "$fix_dind_run" | grep -qF "rc=0"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'fix dind' starts dead daemons, restarts deaf ones, restarts each agent after its daemon"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'fix dind' repair path (got: $fix_dind_run)"; FAIL=$((FAIL + 1))
+fi
+fix_dind_notready="$(AGENTS="$AGENTS" bash -c '
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_warn\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_fix_dind\(\)/,/^}/" "$AGENTS")"
+    pia_ps(){ printf "id1\tpia-a\tUp\n"; }
+    container_run_config(){ printf "\n\ndind\n"; }
+    dind_siblings_for(){ echo "$1-dind"; }
+    container_exists(){ return 0; }
+    container_is_running(){ case "$1" in *-dind) return 1;; *) return 0;; esac; }
+    docker(){ return 0; }
+    wait_dind_ready(){ return 1; }
+    doctor_fix_dind; echo "rc=$?"' 2>&1)"
+if echo "$fix_dind_notready" | grep -qF "did not become ready" \
+   && echo "$fix_dind_notready" | grep -qF "rc=1" \
+   && ! echo "$fix_dind_notready" | grep -qF "Revived daemon"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'fix dind' reports a daemon that never becomes ready as failure, never as success"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'fix dind' not-ready path (got: $fix_dind_notready)"; FAIL=$((FAIL + 1))
+fi
+fix_dind_partial="$(AGENTS="$AGENTS" bash -c '
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_warn\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_fix_dind\(\)/,/^}/" "$AGENTS")"
+    ACTIONS=""
+    pia_ps(){ printf "id1\tpia-vanished\tUp\nid2\tpia-failing\tUp\nid3\tpia-good\tUp\n"; }
+    container_run_config(){ printf "\n\ndind\n"; }
+    dind_siblings_for(){ echo "$1-dind"; }
+    container_exists(){ [ "$1" != "pia-vanished" ]; }
+    container_is_running(){ case "$1" in *-dind) return 1;; *) return 0;; esac; }
+    docker(){ case "$2" in pia-failing-dind) return 1;; esac; ACTIONS="$ACTIONS $1:$2"; }
+    wait_dind_ready(){ return 0; }
+    apply_dind_fence(){ return 0; }
+    doctor_fix_dind
+    echo "rc=$?"
+    echo "actions=$ACTIONS"' 2>&1)"
+if echo "$fix_dind_partial" | grep -qF "About to revive the daemons of: pia-vanished pia-failing pia-good" \
+   && echo "$fix_dind_partial" | grep -qF "Container 'pia-vanished' is gone" \
+   && echo "$fix_dind_partial" | grep -qF "Failed to start daemon 'pia-failing-dind'" \
+   && echo "$fix_dind_partial" | grep -qF "actions= start:pia-good-dind restart:pia-good" \
+   && echo "$fix_dind_partial" | grep -qF "rc=1"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'fix dind' names all targets, skips a vanished one, reports a failed one, repairs the rest, exits non-zero"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'fix dind' continue-past-failure (got: $fix_dind_partial)"; FAIL=$((FAIL + 1))
+fi
+
+fix_guard_run="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^IMAGE_NAME=" "$AGENTS")"
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_warn\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_fix_guard\(\)/,/^}/" "$AGENTS")"
+    REBUILT=""
+    pia_ps(){ printf "id1\tpia-a\tUp\nid2\tpia-current\tUp\n"; }
+    dind_siblings_for(){ echo "$1-dind"; }
+    container_exists(){ return 0; }
+    container_is_running(){ return 0; }
+    dind_guard_current(){ case "$1" in pia-current-dind) return 0;; *) return 1;; esac; }
+    docker(){ return 0; }
+    recreate_container(){ REBUILT="$REBUILT $1"; }
+    doctor_fix_guard
+    echo "rc=$?"
+    echo "rebuilt=$REBUILT"' 2>&1)"
+if echo "$fix_guard_run" | grep -qF "About to recreate the daemons of: pia-a" \
+   && echo "$fix_guard_run" | grep -qF "Every image built inside those daemons is lost" \
+   && echo "$fix_guard_run" | grep -qF "filesystem is reset" \
+   && echo "$fix_guard_run" | grep -qF "rebuilt= pia-a" \
+   && echo "$fix_guard_run" | grep -qF "rc=0"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'fix guard' recreates the affected agent through the shared recreate, leaving current daemons alone"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'fix guard' repair path (got: $fix_guard_run)"; FAIL=$((FAIL + 1))
+fi
+fix_guard_again="$(AGENTS="$AGENTS" bash -c '
+    eval "$(grep "^IMAGE_NAME=" "$AGENTS")"
+    eval "$(awk "/^log_info\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_warn\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^log_error\(\)/,/^}/" "$AGENTS")"
+    eval "$(awk "/^doctor_fix_guard\(\)/,/^}/" "$AGENTS")"
+    pia_ps(){ printf "id1\tpia-a\tUp\n"; }
+    dind_siblings_for(){ echo "$1-dind"; }
+    container_is_running(){ return 0; }
+    dind_guard_current(){ return 0; }
+    docker(){ return 0; }
+    doctor_fix_guard; echo "rc=$?"' 2>&1)"
+if echo "$fix_guard_again" | grep -qF "Nothing to fix" && echo "$fix_guard_again" | grep -qF "rc=0"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'fix guard' is idempotent — current policies fix nothing"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'fix guard' idempotence (got: $fix_guard_again)"; FAIL=$((FAIL + 1))
 fi
 
 MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="dind"

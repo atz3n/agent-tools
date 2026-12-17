@@ -38,8 +38,9 @@ pia ask "Summarize the TODOs"    # one-shot prompt in an ephemeral container
 | `pia dindlog [NAME]` | Nested-container guard refusals of a `--docker` session's daemon |
 | `pia keep [NAME] [SUFFIX]` / `pia unkeep [NAME]` | Protect a container from `pia clean` (rename to `pia-keep-*`) / undo it |
 | `pia rename [NAME] [NEW]` | Rename a running or stopped container |
-| `pia doctor` | Report what is wrong with the setup (network, per-container host exposure); changes nothing, exits non-zero on a finding |
+| `pia doctor` | Report what is wrong with the setup (network, host exposure, ssh forwards, throwaway daemons, guard policy, docker socket, sandboxed runtime); changes nothing, exits non-zero on a finding |
 | `pia doctor fix network` | Rebuild `pia-network` on the configured subnet, moving its containers — nothing stopped or removed |
+| `pia doctor fix ssh\|dind\|guard` | Repair the sessions the named area reports — every repair prints what it destroys before touching anything; `docker-socket` and `runtime` are report-only |
 
 Options of `pia run` / `create` / `restart`, placeable before or after the name:
 

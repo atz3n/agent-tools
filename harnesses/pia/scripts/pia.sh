@@ -161,11 +161,16 @@ Commands:
   keep    [NAME] [SUFFIX]    Protect a container from 'pia clean' (rename to pia-keep-*)
   unkeep  [NAME]             Remove the keep protection (rename back to pia-*)
   rename  [NAME] [NEW]       Rename a container
-  doctor                  Report what is wrong with the setup (the service
-                            network and per-container host exposure today) and
-                            exit non-zero when anything is found; changes nothing
+  doctor                  Report what is wrong with the setup (network, host
+                            exposure, ssh forwards, throwaway daemons, guard
+                            policy, docker socket, sandboxed runtime) and exit
+                            non-zero when anything is found; changes nothing
   doctor fix network      Rebuild the 'pia-network' network on the configured subnet,
                             moving its containers without stopping any of them
+  doctor fix ssh|dind|guard
+                            Repair the sessions the named area reports — every
+                            repair states what it destroys; 'docker-socket' and
+                            'runtime' are report-only
 
 If NAME is omitted, a random name is generated (pia-XXXXXXXX).
 
@@ -456,7 +461,7 @@ warn_ssh_forward() {
     local name="$1"
     [ -n "$(container_ssh_mount "$name")" ] || return 0
     ssh_forward_alive "$name" && return 0
-    log_warn "The ssh-agent forwarded to '${name}' is not answering — ssh and git-over-ssh will fail; re-bind: pia restart ${name} --ssh"
+    log_warn "The ssh-agent forwarded to '${name}' is not answering — ssh and git-over-ssh will fail; re-bind: pia restart ${name} --ssh; run 'pia doctor' for details"
 }
 
 validate_mount_dir() {
@@ -766,6 +771,19 @@ dind_guard_ok() {
         dind_daemon_image_current "$1"
 }
 
+dind_api_answering() {
+    run_bounded 5 docker exec "$1" docker version > /dev/null 2>&1
+}
+
+dind_guard_current() {
+    local v
+    v="$(dind_guard_version)" || return 1
+    [ -n "$v" ] || return 1
+    run_bounded 5 docker exec "$1" grep -qs "GUARD_VERSION=$v" /usr/local/bin/runc > /dev/null 2>&1 && \
+        run_bounded 5 docker exec "$1" test -x /usr/bin/jq > /dev/null 2>&1 && \
+        dind_daemon_image_current "$1"
+}
+
 dind_daemon_image_current() {
     [ -n "${PIA_DIND_IMAGE:-}" ] && return 0
     local want have
@@ -1036,7 +1054,7 @@ warn_dind_dead() {
         grep -q "killing dockerd"; then
         why="the guard kill switch fired on a daemon-side mount refusal — BY DESIGN"
     fi
-    log_warn "Daemon '${dind}' is stopped while the agent runs: nested docker AND the agent's network are dead (${why}) — investigate: pia dindlog ${name#pia-}; recover: docker start ${dind} && docker restart ${name}"
+    log_warn "Daemon '${dind}' is stopped while the agent runs: nested docker AND the agent's network are dead (${why}) — investigate: pia dindlog ${name#pia-}; recover: docker start ${dind} && docker restart ${name}; run 'pia doctor' for details"
 }
 
 exec_tty_args() {
@@ -1617,6 +1635,77 @@ cmd_ls() {
     echo ""
 }
 
+recreate_container() {
+    local name="$1" fresh="${2:-}"
+    RECREATE_SESSION_RESTORED=""
+
+    local cur_mount cur_ssh cur_mode cur_user_env
+    { IFS= read -r cur_mount; IFS= read -r cur_ssh; IFS= read -r cur_mode; } < <(container_run_config "$name")
+    cur_user_env="$(container_user_env "$name")"
+
+    log_info "Stopping container '${name}'..."
+    log_cmd "docker stop ${name}"
+    docker stop "$name" > /dev/null 2>&1 || true
+
+    local session_tmp=""
+    if [ "$fresh" != "yes" ]; then
+        session_tmp="$(save_session_state "$name")"
+        if [ -n "$session_tmp" ]; then
+            log_info "Pi session state saved — the new container will continue it."
+        else
+            log_info "No pi session to preserve in '${name}' — the new container starts clean."
+        fi
+    fi
+
+    log_info "Removing container '${name}'..."
+    log_cmd "docker rm ${name}"
+    docker rm "$name" > /dev/null 2>&1 || true
+
+    remove_dind_siblings "$name"
+
+    if [ "$fresh" != "yes" ]; then
+        if [ -z "$MOUNT_DIR" ] && [ -n "$cur_mount" ]; then MOUNT_DIR="$cur_mount"; fi
+        if [ -z "$SSH_FLAG" ]; then SSH_FLAG="$cur_ssh"; fi
+        if [ -z "$DOCKER_MODE" ] && [ -n "$cur_mode" ]; then
+            DOCKER_MODE="$cur_mode"
+            validate_docker_request || { [ -n "$session_tmp" ] && rm -rf "$session_tmp"; return 1; }
+        fi
+    fi
+    if [ -z "${ENV_SPECS:-}" ] && [ -n "$cur_user_env" ]; then ENV_SPECS="$cur_user_env"; fi
+
+    if ! prepare_agent_network; then
+        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
+        return 1
+    fi
+    if ! prepare_dind_daemon "$name"; then
+        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
+        return 1
+    fi
+
+    log_info "Starting fresh agent container '${name}' from image '${IMAGE_NAME}'..."
+    local docker_args=()
+    local arg
+    while IFS= read -r arg; do
+        docker_args+=("$arg")
+    done < <(build_docker_args "$name")
+
+    local docker_cmd="docker run -d ${docker_args[*]}"
+    log_cmd "$docker_cmd"
+    if ! docker run -d "${docker_args[@]}" > /dev/null; then
+        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
+        if dind_mode_active; then remove_dind_siblings "$name"; fi
+        log_error "Failed to create container '${name}'."
+        log_error "Make sure the image '${IMAGE_NAME}' exists. Run './scripts/build-docker.sh' first."
+        return 1
+    fi
+
+    if [ -n "$session_tmp" ] && restore_session_state "$name" "$session_tmp"; then
+        RECREATE_SESSION_RESTORED="yes"
+        log_info "Pi session restored — continuing it with 'pi --continue'."
+    fi
+    return 0
+}
+
 cmd_restart() {
     local name help_req invalid_opt
     local result
@@ -1728,64 +1817,10 @@ cmd_restart() {
         log_warn "and any throwaway Docker daemon — images built inside it are lost."
     fi
 
-    log_info "Stopping container '${name}'..."
-    log_cmd "docker stop ${name}"
-    docker stop "$name" > /dev/null 2>&1 || true
-
-    local session_tmp=""
-    if [ "$fresh_flag" != "yes" ]; then
-        session_tmp="$(save_session_state "$name")"
-        if [ -n "$session_tmp" ]; then
-            log_info "Pi session state saved — the new container will continue it."
-        else
-            log_info "No pi session to preserve in '${name}' — the new container starts clean."
-        fi
-    fi
-
-    log_info "Removing container '${name}'..."
-    log_cmd "docker rm ${name}"
-    docker rm "$name" > /dev/null 2>&1 || true
-
-    remove_dind_siblings "$name"
-
-    if [ "$fresh_flag" != "yes" ]; then
-        if [ -z "$MOUNT_DIR" ] && [ -n "$cur_mount" ]; then MOUNT_DIR="$cur_mount"; fi
-        if [ -z "$SSH_FLAG" ]; then SSH_FLAG="$cur_ssh"; fi
-        if [ -z "$DOCKER_MODE" ] && [ -n "$cur_mode" ]; then
-            DOCKER_MODE="$cur_mode"
-            validate_docker_request || exit 1
-        fi
-    fi
-    if [ -z "${ENV_SPECS:-}" ] && [ -n "$cur_user_env" ]; then ENV_SPECS="$cur_user_env"; fi
-
-    prepare_agent_network || {
-        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
-        exit 1
-    }
-    prepare_dind_daemon "$name" || {
-        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
-        exit 1
-    }
-
-    log_info "Starting fresh agent container '${name}' from image '${IMAGE_NAME}'..."
-    local docker_args=()
-    while IFS= read -r arg; do
-        docker_args+=("$arg")
-    done < <(build_docker_args "$name")
-
-    local docker_cmd="docker run -d ${docker_args[*]}"
-    log_cmd "$docker_cmd"
-    if ! docker run -d "${docker_args[@]}" > /dev/null; then
-        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
-        if dind_mode_active; then remove_dind_siblings "$name"; fi
-        log_error "Failed to create container '${name}'."
-        log_error "Make sure the image '${IMAGE_NAME}' exists. Run './scripts/build-docker.sh' first."
-        exit 1
-    fi
+    recreate_container "$name" "$fresh_flag" || exit 1
 
     local exit_code=0
-    if [ -n "$session_tmp" ] && restore_session_state "$name" "$session_tmp"; then
-        log_info "Pi session restored — continuing it with 'pi --continue'."
+    if [ -n "$RECREATE_SESSION_RESTORED" ]; then
         attach_session "$name" || exit_code=$?
     else
         start_session "$name" || exit_code=$?
@@ -3053,6 +3088,73 @@ doctor_exposure() {
     done < <(pia_ps --filter status=running)
 }
 
+doctor_ssh() {
+    local name dead=""
+
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        [ -n "$(container_ssh_mount "$name")" ] || continue
+        ssh_forward_alive "$name" && continue
+        doctor_finding "Container '${name}' has a dead ssh-agent forward — ssh and git-over-ssh will fail: 'pia doctor fix ssh'."
+        dead="yes"
+    done < <(pia_ps --filter status=running)
+
+    [ -n "$dead" ] || return 0
+    if [ -z "${SSH_AUTH_SOCK:-}" ] || ! ssh_agent_alive "${SSH_AUTH_SOCK}"; then
+        doctor_finding "No ssh-agent answers on the host (${SSH_AUTH_SOCK:-SSH_AUTH_SOCK is not set}) — 'pia doctor fix ssh' will fail until one does."
+    fi
+}
+
+doctor_dind() {
+    local name dind mode
+
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        { IFS= read -r _; IFS= read -r _; IFS= read -r mode; } < <(container_run_config "$name")
+        case "$mode" in
+            dind|dind-mount) ;;
+            *) continue ;;
+        esac
+        dind="$(dind_siblings_for "$name" | head -1)"
+        [ -n "$dind" ] || continue
+        if ! container_is_running "$dind"; then
+            doctor_finding "Daemon '${dind}' is stopped while '${name}' runs — nested docker and the agent's network are dead: 'pia doctor fix dind'."
+        elif ! dind_api_answering "$dind"; then
+            doctor_finding "Daemon '${dind}' is running but its API is not answering — nested docker is dead: 'pia doctor fix dind'."
+        fi
+    done < <(pia_ps --filter status=running)
+}
+
+doctor_guard() {
+    local name dind
+
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        dind="$(dind_siblings_for "$name" | head -1)"
+        { [ -n "$dind" ] && container_is_running "$dind"; } || continue
+        dind_guard_current "$dind" && continue
+        doctor_finding "Daemon '${dind}' does not carry the current guard policy — 'pia doctor fix guard' recreates it (every image inside is lost) and rebuilds '${name}' (filesystem reset; the pi conversation carries over)."
+    done < <(pia_ps --filter status=running)
+}
+
+doctor_docker_socket() {
+    local name mode sock
+
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        { IFS= read -r _; IFS= read -r _; IFS= read -r mode; } < <(container_run_config "$name")
+        [ "$mode" = "socket" ] || continue
+        sock="$(docker container inspect -f '{{range .Mounts}}{{if eq .Destination "/var/run/docker.sock"}}{{.Source}}{{end}}{{end}}' "$name" 2>/dev/null)"
+        [ -n "$sock" ] && [ ! -e "$sock" ] || continue
+        doctor_finding "Container '${name}' mounts Docker socket '${sock}', which no longer exists — Docker is dead inside it: recreate it with DOCKER_SOCKET pointing at the real socket, or without '--docker-host'."
+    done < <(pia_ps --filter status=running)
+}
+
+doctor_runtime() {
+    [ -n "$(detect_dind_runtime)" ] && return 0
+    doctor_finding "No sandboxed container runtime exists on this host — throwaway daemons run on the plain runtime and SHARE THE HOST KERNEL: install a sandboxed runtime, or run untrusted workloads without '--docker'."
+}
+
 doctor_fix_network() {
     local observed members name
 
@@ -3089,6 +3191,173 @@ doctor_fix_network() {
     done
 }
 
+doctor_fix_ssh() {
+    local name rc=0 affected=()
+
+    if [ -z "${SSH_AUTH_SOCK:-}" ] || ! ssh_agent_alive "${SSH_AUTH_SOCK}"; then
+        log_error "No ssh-agent answers on the host (${SSH_AUTH_SOCK:-SSH_AUTH_SOCK is not set}) — nothing was touched."
+        log_error "Bring an agent up on the host first: SSH_AUTH_SOCK=\$SSH_AUTH_SOCK ssh-add -l"
+        return 1
+    fi
+    if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
+        log_error "Image '${IMAGE_NAME}' not found."
+        log_error "Build it first: cd ../docker && ./build-docker.sh"
+        return 1
+    fi
+
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        [ -n "$(container_ssh_mount "$name")" ] || continue
+        ssh_forward_alive "$name" && continue
+        affected+=("$name")
+    done < <(pia_ps --filter status=running)
+
+    if [ ${#affected[@]} -eq 0 ]; then
+        log_info "Nothing to fix: no running session has a dead ssh forward."
+        return 0
+    fi
+
+    log_info "About to re-bind the ssh forward of: ${affected[*]}"
+    log_warn "Reset by the re-bind: each container's filesystem (packages, edits outside the mount)"
+    log_warn "and any throwaway Docker daemon — images built inside it are lost. The pi conversation is carried over."
+
+    for name in "${affected[@]}"; do
+        if ! container_exists "$name"; then
+            log_warn "Container '${name}' is gone — skipped."
+            rc=1
+            continue
+        fi
+        if [ -z "$(container_ssh_mount "$name")" ]; then
+            log_warn "Container '${name}' no longer carries an ssh mount — skipped."
+            continue
+        fi
+        MOUNT_DIR="" SSH_FLAG="yes" DOCKER_MODE="" ENV_SPECS=""
+        if ! recreate_container "$name" ""; then
+            log_error "Failed to re-bind '${name}'."
+            rc=1
+            continue
+        fi
+        log_info "Re-bound '${name}' — idle and ready; continue with: pia run ${name}"
+    done
+    return $rc
+}
+
+doctor_fix_dind() {
+    local name dind rc=0 affected=()
+
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        { IFS= read -r _; IFS= read -r _; IFS= read -r mode; } < <(container_run_config "$name")
+        case "$mode" in
+            dind|dind-mount) ;;
+            *) continue ;;
+        esac
+        dind="$(dind_siblings_for "$name" | head -1)"
+        [ -n "$dind" ] || continue
+        if ! container_is_running "$dind" || ! dind_api_answering "$dind"; then
+            affected+=("$name")
+        fi
+    done < <(pia_ps --filter status=running)
+
+    if [ ${#affected[@]} -eq 0 ]; then
+        log_info "Nothing to fix: every running session's daemon answers."
+        return 0
+    fi
+
+    log_info "About to revive the daemons of: ${affected[*]}"
+    log_warn "Each agent is then restarted: running processes die; container filesystems survive."
+
+    for name in "${affected[@]}"; do
+        if ! container_exists "$name"; then
+            log_warn "Container '${name}' is gone — skipped."
+            rc=1
+            continue
+        fi
+        dind="$(dind_siblings_for "$name" | head -1)"
+        if [ -z "$dind" ]; then
+            log_warn "Daemon of '${name}' is gone — recreate the pair: 'pia restart ${name} --docker'."
+            rc=1
+            continue
+        fi
+        if ! container_is_running "$dind"; then
+            log_info "Starting daemon '${dind}'..."
+            if ! docker start "$dind" > /dev/null 2>&1; then
+                log_error "Failed to start daemon '${dind}'."
+                rc=1
+                continue
+            fi
+        else
+            log_info "Restarting daemon '${dind}'..."
+            if ! docker restart "$dind" > /dev/null 2>&1; then
+                log_error "Failed to restart daemon '${dind}'."
+                rc=1
+                continue
+            fi
+        fi
+        if ! wait_dind_ready "$dind"; then
+            log_error "Daemon '${dind}' did not become ready — see 'docker logs ${dind}'."
+            rc=1
+            continue
+        fi
+        if ! apply_dind_fence "$dind"; then
+            log_error "Failed to fence daemon '${dind}'."
+            rc=1
+            continue
+        fi
+        log_info "Restarting agent '${name}'..."
+        if ! docker restart "$name" > /dev/null 2>&1; then
+            log_error "Failed to restart agent '${name}'."
+            rc=1
+            continue
+        fi
+        log_info "Revived daemon '${dind}' and restarted agent '${name}'."
+    done
+    return $rc
+}
+
+doctor_fix_guard() {
+    local name dind rc=0 affected=()
+
+    if ! docker image inspect "$IMAGE_NAME" > /dev/null 2>&1; then
+        log_error "Image '${IMAGE_NAME}' not found."
+        log_error "Build it first: cd ../docker && ./build-docker.sh"
+        return 1
+    fi
+
+    while IFS=$'\t' read -r _ name _; do
+        [ -n "$name" ] || continue
+        dind="$(dind_siblings_for "$name" | head -1)"
+        { [ -n "$dind" ] && container_is_running "$dind"; } || continue
+        dind_guard_current "$dind" && continue
+        affected+=("$name")
+    done < <(pia_ps --filter status=running)
+
+    if [ ${#affected[@]} -eq 0 ]; then
+        log_info "Nothing to fix: every running daemon carries the current guard policy."
+        return 0
+    fi
+
+    log_info "About to recreate the daemons of: ${affected[*]}"
+    log_warn "Every image built inside those daemons is lost; each agent is recreated too —"
+    log_warn "its filesystem is reset (packages, edits outside the mount) while the pi conversation carries over."
+
+    for name in "${affected[@]}"; do
+        if ! container_exists "$name"; then
+            log_warn "Container '${name}' is gone — skipped."
+            rc=1
+            continue
+        fi
+        MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="" ENV_SPECS=""
+        if ! recreate_container "$name" ""; then
+            log_error "Failed to repair '${name}'."
+            rc=1
+            continue
+        fi
+        log_info "Rebuilt '${name}' and its daemon — idle and ready; continue with: pia run ${name}"
+    done
+    return $rc
+}
+
 cmd_doctor() {
     if ! docker info > /dev/null 2>&1; then
         log_error "Cannot reach the Docker daemon — 'pia doctor' has nothing to report without it."
@@ -3098,17 +3367,31 @@ cmd_doctor() {
         "")
             doctor_network
             doctor_exposure
+            doctor_ssh
+            doctor_dind
+            doctor_guard
+            doctor_docker_socket
+            doctor_runtime
             if [ "$DOCTOR_FINDINGS" -gt 0 ]; then
                 log_error "${DOCTOR_FINDINGS} finding(s) above."
                 exit 1
             fi
-            log_info "No findings: '${NETWORK_NAME}' is healthy and no running agent container exposes the host."
+            log_info "No findings: the network is healthy and no running session needs repair."
             ;;
         fix)
             case "${2:-}" in
                 network) doctor_fix_network ;;
+                ssh) doctor_fix_ssh ;;
+                dind) doctor_fix_dind ;;
+                guard) doctor_fix_guard ;;
+                docker-socket)
+                    log_error "Fix area 'docker-socket' is report-only: recreate the session with DOCKER_SOCKET pointing at the real socket, or without '--docker-host'."
+                    exit 1 ;;
+                runtime)
+                    log_error "Fix area 'runtime' is report-only: install a sandboxed container runtime, or run untrusted workloads without '--docker'."
+                    exit 1 ;;
                 *)
-                    log_error "Unknown fix area: ${2:-<none>}. The only area so far is 'network'."
+                    log_error "Unknown fix area: ${2:-<none>}. Fixable: network, ssh, dind, guard. Report-only: docker-socket, runtime."
                     exit 1 ;;
             esac ;;
         *)

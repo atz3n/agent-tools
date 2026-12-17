@@ -546,7 +546,9 @@ hang forever, which would otherwise wedge `pia run`):
 The one thing no container-side action can fix is a **host** `SSH_AUTH_SOCK`
 that already points at a dead socket: the recreate re-reads that path and
 mounts whatever is there, alive or not. That is why the warning tells you to
-check the host first.
+check the host first — and why the `ssh` doctor area reports the host state
+next to the dead forward, and `pia doctor fix ssh` refuses (touching nothing)
+until a live host agent answers.
 
 The permanent cure is a host endpoint **owned by a supervisor instead of by the
 agent**, so the socket survives every agent restart and a plain bind mount
@@ -699,6 +701,17 @@ install, from a client holding **nothing but the daemon's TCP API**:
 
 ## 10. Troubleshooting
 
+`pia doctor` reports seven areas — `network`, `exposure`, `ssh`, `dind`,
+`guard`, `docker-socket`, `runtime` — read-only, safe to run against live
+sessions, non-zero exit on any finding. `pia doctor fix <area>` repairs
+`network`, `ssh`, `dind`, and `guard`; each fixer re-judges at run time and
+prints its destruction cost before touching anything (`ssh` resets container
+filesystems and refuses until a live host ssh-agent exists; `dind` revives
+and re-fences daemons, then restarts the agents whose network rode them;
+`guard` rebuilds the agent and its daemon — daemon images lost, agent
+filesystem reset, conversation carried over). `docker-socket` and `runtime`
+are report-only: their repairs are host decisions, printed in the finding.
+
 | Symptom | Cause / fix |
 |---|---|
 | Nested `docker run` dies with `unable to join session keyring` | Host seccomp blocks `keyctl` and the daemon is not privileged — a daemon image without the guard, or a custom unprivileged `PIA_DIND_IMAGE`. Recreate: `pia restart NAME --docker` |
@@ -706,16 +719,18 @@ install, from a client holding **nothing but the daemon's TCP API**:
 | `REFUSED: …` from docker run, reason missing in CLI output | Guard refusal (CLI swallows runtime stderr). Read `/var/log/pia-dind-guard.log` in the daemon |
 | `docker run -v …` mounts an empty directory | Plain `--docker`: binds resolve in the daemon. Use named volumes or `--docker-mount` |
 | `--docker-mount needs a workspace: pass -m` | By design — `--docker-mount` without `-m` would silently degrade to plain dind |
-| Daemon "did not become ready" / "API never answered" | `docker logs pia-<name>-dind`; then `pia rm NAME` to recreate both halves |
+| Daemon "did not become ready" / "API never answered" | `docker logs pia-<name>-dind`; `pia doctor fix dind` restarts a deaf daemon and its agent; `pia rm NAME` recreates both halves |
 | Files left in the workspace are root-owned | Nested containers write as root (no userns remap). `sudo chown -R` or keep build output out of the bind |
 | `pia run NAME --docker` warns "created with a different --docker mode" | `--docker` is a creation-time option; the existing container keeps its baked-in mode. `pia restart NAME` with the wanted `--docker*` flag to change it |
-| Session's docker **and** network die mid-session; daemon shows `exited` | Guard kill switch (daemon-side mount refusal) — by design terminal for the session. `pia dindlog NAME` shows why; recover BOTH halves in order: `docker start pia-NAME-dind && docker restart pia-NAME` (one-command `pia revive` planned) |
-| `ssh-add -l` in the container: `Error connecting to agent: Connection refused`, but `/tmp/ssh-agent.sock` exists | The mount holds the socket inode from creation time and the agent behind it is gone. `pia restart NAME --ssh` re-binds it (conversation carried over, container filesystem reset) — and only if the host agent is alive: check `SSH_AUTH_SOCK=$SSH_AUTH_SOCK ssh-add -l` on the host first |
+| Session's docker **and** network die mid-session; daemon shows `exited` | Guard kill switch (daemon-side mount refusal) — by design terminal for the session. `pia dindlog NAME` shows why; `pia doctor fix dind` recovers BOTH halves in order (or `docker start pia-NAME-dind && docker restart pia-NAME` by hand) |
+| `ssh-add -l` in the container: `Error connecting to agent: Connection refused`, but `/tmp/ssh-agent.sock` exists | The mount holds the socket inode from creation time and the agent behind it is gone. `pia doctor fix ssh` re-binds every affected session (conversation carried over, container filesystem reset) — and only once a host agent is alive: check `SSH_AUTH_SOCK=$SSH_AUTH_SOCK ssh-add -l` on the host first |
 | `pia` warns `No ssh-agent answers <path>` | The host `SSH_AUTH_SOCK` points at a leftover socket file (previous ssh session, reloaded remote window, restarted agent). Start/reconnect an agent, or point `SSH_AUTH_SOCK` at the live one, then `pia restart NAME --ssh` |
 | `run NAME --ssh` warns `--ssh cannot be applied to it` | The container was created without the socket and Docker cannot add a mount afterwards. `pia restart NAME --ssh` re-creates it with one |
 | `ENOTFOUND llm-proxy` (or the extension's "'llm-proxy' does not resolve") | The container is not on the `pia-network` network the services are on — an agent created before it existed. `pia doctor` lists them; recreate with `pia rm NAME` + `pia run NAME …` |
 | `ENOTFOUND llm-proxy` and `pia doctor` says no container named `llm-proxy` is on the network | The **service** is off the network (manual disconnect, or a container recreated outside its own scripts): `docker network connect pia-network llm-proxy`, or bring it up with `servers/llm-proxy/scripts/run-docker.sh`. Same holds for any other service name an agent cannot resolve |
 | `pia doctor` reports a daemon without a fence | The rule set died with the namespace (a manual `docker start`, a daemon started outside pia). `pia doctor fix network` re-applies it on every running daemon |
+| `pia doctor` reports a daemon without the current guard policy | `pia doctor fix guard` rebuilds the agent and its daemon — every image built inside the daemon is lost and the agent's filesystem is reset (conversation carried over). It must rebuild the agent, not restart it: the agent's network namespace is pinned to the old daemon's container ID |
+| `pia doctor` reports a Docker socket that no longer exists | Report-only: the `--docker-host` session's host socket path is gone. Recreate the session with `DOCKER_SOCKET` pointed at the real socket, or without `--docker-host` |
 | A **nested** container cannot reach anything on `pia-network` | By design — the fence (§4.1). Its own exception recipe is there too |
 
 ---
