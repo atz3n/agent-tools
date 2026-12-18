@@ -586,7 +586,7 @@ publish_specs_from_field() {
 # namespace, and in --docker modes the agent borrows the daemon's, where the
 # engine refuses port publishing — so the sibling that owns it publishes.
 publish_target_for() {
-    case "${DOCKER_MODE:-}" in
+    case "${2:-}" in
         dind|dind-mount) printf '%s\n' "${1}${DIND_SUFFIX}" ;;
         *)               printf '%s\n' "$1" ;;
     esac
@@ -1199,6 +1199,16 @@ exec_flag_args() {
     printf '%s\n' "-e" "PIA_CONTAINER_FLAGS=$flags"
 }
 
+exec_port_args() {
+    local pair ports=""
+    while IFS= read -r pair; do
+        [ -n "$pair" ] || continue
+        ports="${ports:+${ports},}${pair%%:*}"
+    done <<< "$(container_ports "$1")"
+    [ -n "$ports" ] || return 0
+    printf '%s\n' "-e" "PIA_CONTAINER_PORTS=$ports"
+}
+
 trap_session_signals() {
     local cleanup="$1"
     trap "$cleanup; exit 1" HUP INT TERM
@@ -1224,10 +1234,12 @@ start_session() {
     name_args="$(exec_name_args "$id")"
     local flag_args
     flag_args="$(exec_flag_args "$name")"
-    log_cmd "docker exec ${exec_args} ${name_args} ${flag_args} ${name} pi"
+    local port_args
+    port_args="$(exec_port_args "$name")"
+    log_cmd "docker exec ${exec_args} ${name_args} ${flag_args} ${port_args} ${name} pi"
     local rc=0
     trap_session_signals "docker stop '$id' > /dev/null 2>&1"
-    docker exec ${exec_args} ${name_args} ${flag_args} "$id" pi || rc=$?
+    docker exec ${exec_args} ${name_args} ${flag_args} ${port_args} "$id" pi || rc=$?
     trap - HUP INT TERM
 
     if container_is_running "$id"; then
@@ -1260,13 +1272,15 @@ attach_session() {
     name_args="$(exec_name_args "$id")"
     local flag_args
     flag_args="$(exec_flag_args "$name")"
+    local port_args
+    port_args="$(exec_port_args "$name")"
 
     warn_ssh_forward "$name"
 
-    log_cmd "docker exec ${exec_args} ${name_args} ${flag_args} ${name} pi --continue"
+    log_cmd "docker exec ${exec_args} ${name_args} ${flag_args} ${port_args} ${name} pi --continue"
     local rc=0
     trap_session_signals "docker stop '$id' > /dev/null 2>&1"
-    docker exec ${exec_args} ${name_args} ${flag_args} "$id" pi --continue || rc=$?
+    docker exec ${exec_args} ${name_args} ${flag_args} ${port_args} "$id" pi --continue || rc=$?
     trap - HUP INT TERM
 
     case "$rc" in
@@ -1338,10 +1352,12 @@ env_specs_match() {
 }
 
 # The published set a session currently carries, read from whichever container
-# holds it, as "HOSTPORT:PORT" lines.
+# holds it, as "HOSTPORT:PORT" lines. The mode is read off the container, not
+# off the command line: this answers about a session that already exists.
 container_ports() {
-    local target stamped
-    target="$(publish_target_for "$1")"
+    local mode target stamped
+    { IFS= read -r _; IFS= read -r _; IFS= read -r mode; } < <(container_run_config "$1")
+    target="$(publish_target_for "$1" "$mode")"
     stamped="$(docker container inspect -f "{{ index .Config.Labels \"${PORT_LABEL}\" }}" "$target" 2>/dev/null)" || true
     if [ -z "$stamped" ] || [ "$stamped" = "<no value>" ]; then
         return 0
@@ -2049,12 +2065,14 @@ cmd_exec() {
     name_args="$(exec_name_args "$name")"
     local flag_args
     flag_args="$(exec_flag_args "$name")"
+    local port_args
+    port_args="$(exec_port_args "$name")"
     if [ -n "$cmd" ]; then
-        log_cmd "docker exec ${name_args} ${flag_args} ${name} bash -c \"${cmd}\""
-        docker exec ${name_args} ${flag_args} "$name" bash -c "$cmd"
+        log_cmd "docker exec ${name_args} ${flag_args} ${port_args} ${name} bash -c \"${cmd}\""
+        docker exec ${name_args} ${flag_args} ${port_args} "$name" bash -c "$cmd"
     else
-        log_cmd "docker exec -it ${name_args} ${flag_args} ${name} /bin/bash"
-        docker exec -it ${name_args} ${flag_args} "$name" /bin/bash
+        log_cmd "docker exec -it ${name_args} ${flag_args} ${port_args} ${name} /bin/bash"
+        docker exec -it ${name_args} ${flag_args} ${port_args} "$name" /bin/bash
     fi
 }
 
@@ -2489,8 +2507,10 @@ cmd_sh() {
     name_args="$(exec_name_args "$name")"
     local flag_args
     flag_args="$(exec_flag_args "$name")"
-    log_cmd "docker exec ${exec_args} ${name_args} ${flag_args} ${name} /bin/bash"
-    exec docker exec ${exec_args} ${name_args} ${flag_args} "$name" /bin/bash
+    local port_args
+    port_args="$(exec_port_args "$name")"
+    log_cmd "docker exec ${exec_args} ${name_args} ${flag_args} ${port_args} ${name} /bin/bash"
+    exec docker exec ${exec_args} ${name_args} ${flag_args} ${port_args} "$name" /bin/bash
 }
 
 cmd_dindlog() {
@@ -2974,10 +2994,12 @@ cmd_ask() {
     name_args="$(exec_name_args "$id")"
     local flag_args
     flag_args="$(exec_flag_args "$name")"
-    log_cmd "docker exec ${name_args} ${flag_args} ${name} pi --print <prompt>"
+    local port_args
+    port_args="$(exec_port_args "$name")"
+    log_cmd "docker exec ${name_args} ${flag_args} ${port_args} ${name} pi --print <prompt>"
     local rc=0
     trap_session_signals "$ask_cleanup"
-    docker exec ${name_args} ${flag_args} "$id" pi --print "$prompt" || rc=$?
+    docker exec ${name_args} ${flag_args} ${port_args} "$id" pi --print "$prompt" || rc=$?
     trap - HUP INT TERM
 
     if [ -n "$ephemeral" ]; then

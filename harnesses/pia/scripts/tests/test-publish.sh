@@ -54,10 +54,10 @@ fi
 
 eval "$(sed -n '/^DIND_SUFFIX=/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^publish_target_for/,/^}/p' "$AGENTS")"
-assert_output_contains "pia-proj" "$(DOCKER_MODE="" && publish_target_for pia-proj)" "plain mode publishes on the agent"
-assert_output_contains "pia-proj" "$(DOCKER_MODE="socket" && publish_target_for pia-proj)" "--docker-host publishes on the agent"
-assert_output_contains "pia-proj-dind" "$(DOCKER_MODE="dind" && publish_target_for pia-proj)" "--docker publishes on the daemon sibling"
-assert_output_contains "pia-proj-dind" "$(DOCKER_MODE="dind-mount" && publish_target_for pia-proj)" "--docker-mount publishes on the daemon sibling"
+assert_output_contains "pia-proj" "$(publish_target_for pia-proj "")" "plain mode publishes on the agent"
+assert_output_contains "pia-proj" "$(publish_target_for pia-proj socket)" "--docker-host publishes on the agent"
+assert_output_contains "pia-proj-dind" "$(publish_target_for pia-proj dind)" "--docker publishes on the daemon sibling"
+assert_output_contains "pia-proj-dind" "$(publish_target_for pia-proj dind-mount)" "--docker-mount publishes on the daemon sibling"
 
 eval "$(sed -n '/^publish_args/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^PORT_LABEL/,/^}/p' "$AGENTS")"
@@ -119,24 +119,55 @@ assert_output_contains "127.0.0.1:3000:3000" "$PUB_DAEMON" "the daemon sibling c
 eval "$(sed -n '/^PORT_LABEL_SEP=/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^container_ports/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^ports_match/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^exec_port_args/,/^}/p' "$AGENTS")"
 
 PUB_STAMPED="$(printf '3000:3000\n8080:3000' | tr '\n' "$PORT_LABEL_SEP")"
+PUB_STUB_MODE=""
+PUB_SEEN_FILE="/tmp/pia-test-pubseen-$$"
+PUB_NONE=""
 docker() {
-    if [ "$1" = "container" ] && [ "$3" = "-f" ]; then
-        printf '%s\n' "$PUB_STAMPED"
-        return 0
-    fi
+    printf '%s' "${5:-}" > "$PUB_SEEN_FILE"
+    [ -n "$PUB_STAMPED" ] || return 1
+    printf '%s\n' "$PUB_STAMPED"
     return 0
 }
+seen_target() { cat "$PUB_SEEN_FILE" 2>/dev/null; }
+# The mode is read off the container, never off the command line, so a session
+# asked about without any flags still answers correctly.
+container_run_config() { printf '\n\n%s\n' "$PUB_STUB_MODE"; }
+
 assert_output_contains "3000:3000
-8080:3000" "$(DOCKER_MODE="" && container_ports pia-x)" "the stamped label decodes to one pair per line"
+8080:3000" "$(PUB_STUB_MODE="" && container_ports pia-x)" "the stamped label decodes to one pair per line"
+assert_output_contains "pia-x" "$(seen_target)" "a plain session's set is read off the agent"
+assert_output_contains "3000:3000" "$(PUB_STUB_MODE="dind" && container_ports pia-x)" "a --docker session's set is read back too"
+assert_output_contains "pia-x-dind" "$(seen_target)" "... and read off the daemon sibling, which owns the ports"
+
 ports_match "pia-x" "$(printf '3000:3000\n8080:3000')"
 assert_exit_code 0 "$?" "the same set matches, whatever order it came in"
 ports_match "pia-x" "$(printf '3000:3000\n9999:9999')"
 assert_exit_code 1 "$?" "a requested port the container lacks does not match"
 ports_match "pia-x" "$(printf '3000:3000')"
 assert_exit_code 1 "$?" "a port that has gone away does not match either — a publish set is a promise both ways"
-unset -f docker
+
+# -- the footer variable -----------------------------------------------------
+
+PUB_FOOTER="$(PUB_STUB_MODE="" && exec_port_args pia-x)"
+assert_output_contains "-e" "$PUB_FOOTER" "exec_port_args emits -e as its own line"
+assert_output_contains "PIA_CONTAINER_PORTS=3000,8080" "$PUB_FOOTER" "the footer variable lists the host ports"
+if [ -z "$(PUB_STAMPED="" && exec_port_args pia-x)" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a session without publishes gets no footer variable"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: a session without publishes must get no footer variable"; FAIL=$((FAIL + 1))
+fi
+PUB_FLAG_SITES="$(grep -c 'flag_args="$(exec_flag_args' "$AGENTS")"
+PUB_PORT_SITES="$(grep -c 'port_args="$(exec_port_args' "$AGENTS")"
+if [ "$PUB_FLAG_SITES" -gt 0 ] && [ "$PUB_FLAG_SITES" -eq "$PUB_PORT_SITES" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: every session/shell docker exec site injects port_args ($PUB_PORT_SITES sites)"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: exec sites inject flags at $PUB_FLAG_SITES places but ports at $PUB_PORT_SITES"; FAIL=$((FAIL + 1))
+fi
+unset -f docker container_run_config
+rm -f "$PUB_SEEN_FILE"
 
 # -- end-to-end (Docker + pia image) -----------------------------------------
 
@@ -157,6 +188,9 @@ else
     PUB_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PUB_T" 2>/dev/null)"
     PUB_CODE="$(docker exec "$PUB_T" python3 -c "import urllib.request;print(urllib.request.urlopen('http://${PUB_IP}:8123',timeout=5).status)" 2>/dev/null)"
     assert_output_contains "200" "$PUB_CODE" "the published path (interface address) serves a 0.0.0.0 bind"
+
+    PUB_ENV="$(timeout 30 bash "$AGENTS" exec "$PUB_T" printenv PIA_CONTAINER_PORTS 2>/dev/null)"
+    assert_output_contains "8123" "$PUB_ENV" "the session's shell gets PIA_CONTAINER_PORTS for the footer"
 
     docker exec -d "$PUB_T" python3 -m http.server 8124 --bind 127.0.0.1 >/dev/null 2>&1 || true
     sleep 1

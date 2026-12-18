@@ -118,7 +118,7 @@ Two facts explain every rule below, and both were measured rather than assumed:
 
 In `--docker` sessions the same rule reaches the nested tier: a nested container's published port is served inside the shared namespace, so publishing that same port with `-p` makes it reachable from the host. A nested port that was never published is not — there is no container-IP target. `pia ask` takes no `-p`: an ephemeral ask is removed the moment the prompt ends.
 
-A host port already in use fails the create, and the error names the ports this container wanted.
+A host port already in use fails the create, and the error names the ports this container wanted. pi's footer shows what a session holds open — `pia-proj • mount ssh • :3000 :8081` — so the ports are visible from inside the session, not only from `docker port`.
 
 ## Watching a Container
 
@@ -145,6 +145,7 @@ pia urls myproj --all        # every logged request instead of the aggregate
 - **`--ssh` forwards a socket file, and a socket file outlives its agent.** If the host agent restarts, the container keeps the dead one and nothing inside can repair it; `pia` therefore knocks (`ssh-add -l`, time-bounded) at creation and before every session, and `pia restart NAME --ssh` re-binds the forward.
 - Every pi session and shell gets `PIA_CONTAINER_NAME`, resolved at exec time, so it survives `rename`/`keep`/`unkeep` (a rename *during* a session shows up in the next one). It overrides a creation-time `-e PIA_CONTAINER_NAME`, and pi's footer shows it.
 - pi's footer also shows the container's **active run flags** beside the name — `pia-proj · mount ssh docker-host`. `PIA_CONTAINER_FLAGS` is derived at exec time from live Docker state (not from launch labels, so even containers created by an older `pia` report their real flags), in the canonical order `mount ssh docker docker-mount docker-host`; comma-separated in the variable, spaces in the footer, absent entirely when no flag is active. Like the name it is snapshotted when the session starts (`pia restart` changes show in the next session) and overrides a creation-time `-e PIA_CONTAINER_FLAGS`. `--docker-mount` reads as `docker` after a `pia rename` — the dind sibling's parent label keeps the old name.
+- The footer's third segment is the session's **published host ports** — `pia-proj • mount ssh • :3000 :8081`. `PIA_CONTAINER_PORTS` is derived at exec time from whichever container carries them (the `NAME-dind` daemon in `--docker` sessions, read off the container's own state rather than the command line), and is absent entirely when nothing is published.
 - Sessions live inside the container: deleting the container deletes the session.
 
 ## Testing

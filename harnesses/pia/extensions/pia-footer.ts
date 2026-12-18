@@ -9,7 +9,13 @@ export default function (pi: ExtensionAPI): void {
 			.map((flag) => flag.trim())
 			.filter(Boolean)
 			.join(" ");
-		const text = [name, flags].filter(Boolean).join(" • ");
+		const ports = (process.env.PIA_CONTAINER_PORTS ?? "")
+			.split(",")
+			.map((port) => port.trim())
+			.filter(Boolean)
+			.map((port) => `:${port}`)
+			.join(" ");
+		const text = [name, flags, ports].filter(Boolean).join(" • ");
 		if (!text) return;
 		ctx.ui.setStatus("pia", ctx.ui.theme.fg("dim", text));
 	});
