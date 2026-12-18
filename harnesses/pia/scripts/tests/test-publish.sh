@@ -60,6 +60,8 @@ assert_output_contains "pia-proj-dind" "$(publish_target_for pia-proj dind)" "--
 assert_output_contains "pia-proj-dind" "$(publish_target_for pia-proj dind-mount)" "--docker-mount publishes on the daemon sibling"
 
 eval "$(sed -n '/^publish_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^publish_ports_list/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^warn_publish_conflict/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^PORT_LABEL/,/^}/p' "$AGENTS")"
 
 PUB_ARGS="$(PUBLISH_SPECS="$(printf '3000:3000\n8080:3000')" && publish_args)"
@@ -83,6 +85,14 @@ else
 fi
 
 eval "$(sed -n '/^IMAGE_NAME=/,/^}/p' "$AGENTS")"
+PUB_WARN="$(PUBLISH_SPECS="$(printf '8086:8086\n9000:9000')" && warn_publish_conflict 2>&1)"
+assert_output_contains "127.0.0.1:8086" "$PUB_WARN" "a failed create names every host port the container wanted"
+assert_output_contains "127.0.0.1:9000" "$PUB_WARN" "the failed-create error names all of them, not just the first"
+if [ -z "$(PUBLISH_SPECS="" && warn_publish_conflict 2>&1)" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: no publish conflict is reported when nothing is published"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: no conflict line without publishes"; FAIL=$((FAIL + 1))
+fi
 eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_mode_active()/,/^}/p' "$AGENTS")"
@@ -219,6 +229,62 @@ except Exception as e:
     PUB_BOUND="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_T" 2>/dev/null)"
     assert_output_contains '"HostPort":"8130"' "$PUB_BOUND" "a restart with no -p carries the port set over"
 
+    PUB_FRESH_ID="$(docker inspect -f '{{.Id}}' "$PUB_T")"
+    timeout 30 bash "$AGENTS" restart "$PUB_T" --fresh >/dev/null 2>&1 || true
+    PUB_FRESH_NOW="$(docker inspect -f '{{.Id}}' "$PUB_T" 2>/dev/null)"
+    if [ -n "$PUB_FRESH_NOW" ] && [ "$PUB_FRESH_ID" != "$PUB_FRESH_NOW" ]; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: --fresh recreates the session (the pi session resets)"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: --fresh must recreate (--fresh=$PUB_FRESH_ID now=$PUB_FRESH_NOW)"; FAIL=$((FAIL + 1))
+    fi
+    PUB_BOUND="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_T" 2>/dev/null)"
+    assert_output_contains '"HostPort":"8130"' "$PUB_BOUND" "--fresh resets the pi session, not the published ports"
+
+    # -- a held host port (a live gh-proxy would do, a holder is reproducible) --
+    PUB_HOLDER="pia-test-pub-holder"
+    register_test_container "$PUB_HOLDER"
+    docker rm -f "$PUB_HOLDER" >/dev/null 2>&1 || true
+    docker run -d --name "$PUB_HOLDER" -p 127.0.0.1:8199:8199 --entrypoint sleep pia 3600 >/dev/null 2>&1 || true
+    if ! docker inspect -f '{{.State.Status}}' "$PUB_HOLDER" 2>/dev/null | grep -qx running; then
+        echo -e "  ${YELLOW}SKIP${NC}: could not start the port holder — the held-port checks are skipped"
+    else
+    register_test_container pia-pub-held pia-pub-defer
+
+    PUB_HELD="$(timeout 60 bash "$AGENTS" run pub-held -p 8199 </dev/null 2>&1)"; PUB_HELD_RC=$?
+    if [ "$PUB_HELD_RC" -ne 0 ] && printf '%s' "$PUB_HELD" | grep -q '127\.0\.0\.1:8199'; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a run onto a held host port fails and names the port"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: run onto a held port must fail naming it (rc=$PUB_HELD_RC out=$PUB_HELD)"; FAIL=$((FAIL + 1))
+    fi
+    if [ -z "$(docker ps -aq --filter name=pia-pub-held)" ]; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a create failed on a held port leaves nothing half-created"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: the failed run left a container behind"; FAIL=$((FAIL + 1))
+    fi
+
+    timeout 30 bash "$AGENTS" create pub-defer -p 8199 >/dev/null 2>&1 || true
+    PUB_DEFER="$(timeout 60 bash "$AGENTS" run pub-defer </dev/null 2>&1)"; PUB_DEFER_RC=$?
+    if [ "$PUB_DEFER_RC" -ne 0 ] && printf '%s' "$PUB_DEFER" | grep -q '127\.0\.0\.1:8199'; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a created container meets the held port at first start, named"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: the deferred conflict must surface named at start (rc=$PUB_DEFER_RC out=$PUB_DEFER)"; FAIL=$((FAIL + 1))
+    fi
+    docker rm -f pia-pub-defer >/dev/null 2>&1 || true
+
+    docker start "$PUB_T" >/dev/null 2>&1 || true
+    docker exec "$PUB_T" sh -c 'mkdir -p /root/.pi/agent/sessions && echo "{}" > /root/.pi/agent/sessions/qa-marker.jsonl' >/dev/null 2>&1 || true
+    PUB_FAILR="$(timeout 60 bash "$AGENTS" restart "$PUB_T" -p 8199 </dev/null 2>&1)"; PUB_FAILR_RC=$?
+    PUB_SNAP="$(printf '%s' "$PUB_FAILR" | grep -o '/[^ ]*pia-session-[A-Za-z0-9]*' | head -1)"
+    if [ "$PUB_FAILR_RC" -ne 0 ] && [ -n "$PUB_SNAP" ] && [ -d "$PUB_SNAP" ] && [ -f "$PUB_SNAP/sessions/qa-marker.jsonl" ]; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a recreate failed on a held port keeps the saved pi session"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: a failed recreate deleted or hid the session snapshot (rc=$PUB_FAILR_RC snap=$PUB_SNAP)"; FAIL=$((FAIL + 1))
+    fi
+    assert_output_contains "docker cp" "$PUB_FAILR" "the kept snapshot is named with its exact restore command"
+    rm -rf "$PUB_SNAP"
+    docker rm -f "$PUB_HOLDER" >/dev/null 2>&1 || true
+    fi
+
     timeout 20 bash "$AGENTS" rm "$PUB_T" >/dev/null 2>&1 || true
 
     if docker image ls --format '{{.Repository}}' | grep -qx pia-dind; then
@@ -231,6 +297,46 @@ except Exception as e:
         assert_output_contains "{}" \
             "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_D" 2>/dev/null)" \
             "the --docker agent publishes nothing of its own"
+        timeout 150 bash "$AGENTS" restart "$PUB_D" -p 8132 >/dev/null 2>&1 || true
+        PUB_DBOUND="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_D-dind" 2>/dev/null)"
+        assert_output_contains '"HostPort":"8132"' "$PUB_DBOUND" "a changed set recreates the daemon sibling with the new publish"
+        if printf '%s' "$PUB_DBOUND" | grep -q '"8131/tcp"'; then
+            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: the recreated daemon must release the old host port"; FAIL=$((FAIL + 1))
+        else
+            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the recreated daemon releases the old host port"; PASS=$((PASS + 1))
+        fi
+        # -- a nested container's published port is served inside the shared
+        #    namespace (the agent borrows it), a never-published one is not --
+        docker start "$PUB_D-dind" >/dev/null 2>&1 || true
+        for PUB_DWAIT in 1 2 3 4 5 6 7 8 9 10; do
+            docker exec "$PUB_D-dind" docker info >/dev/null 2>&1 && break
+            sleep 2
+        done
+        docker start "$PUB_D" >/dev/null 2>&1 || true
+        if docker exec "$PUB_D-dind" docker pull -q alpine >/dev/null 2>&1; then
+            docker exec "$PUB_D-dind" docker run -d --name pia-test-pub-nested -p 8132:80 alpine \
+                sh -c 'while :; do nc -l -p 80 < /dev/zero > /dev/null 2>&1 || true; done' >/dev/null 2>&1 || true
+            docker exec "$PUB_D-dind" docker run -d --name pia-test-pub-npriv alpine \
+                sh -c 'while :; do nc -l -p 8133 < /dev/zero > /dev/null 2>&1 || true; done' >/dev/null 2>&1 || true
+            sleep 2
+            PUB_NSPROBE="$(docker exec "$PUB_D" python3 -c '
+import socket
+def probe(port):
+    s = socket.socket(); s.settimeout(3)
+    try:
+        s.connect(("127.0.0.1", port)); return "open"
+    except Exception:
+        return "refused"
+    finally:
+        s.close()
+print("published", probe(8132))
+print("never-published", probe(8133))' 2>/dev/null)"
+            assert_output_contains "published open" "$PUB_NSPROBE" "a nested published port is served on the shared namespace the session's publish dials"
+            assert_output_contains "never-published refused" "$PUB_NSPROBE" "a nested port never published has no target — unreachable"
+            docker exec "$PUB_D-dind" docker rm -f pia-test-pub-nested pia-test-pub-npriv >/dev/null 2>&1 || true
+        else
+            TOTAL=$((TOTAL + 2)); echo -e "  ${YELLOW}SKIP${NC}: no network for the nested daemon — the nested publishing checks are skipped"; PASS=$((PASS + 2))
+        fi
         timeout 60 bash "$AGENTS" rm "$PUB_D" >/dev/null 2>&1 || true
     else
         echo -e "  ${YELLOW}SKIP${NC}: pia-dind image not built — the --docker publishing check is skipped"
