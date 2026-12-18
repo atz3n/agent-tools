@@ -219,6 +219,7 @@ fi
 source "$SCRIPT_DIR/tests/test-commands.sh"
 source "$SCRIPT_DIR/tests/test-functions.sh"
 source "$SCRIPT_DIR/tests/test-env.sh"
+source "$SCRIPT_DIR/tests/test-publish.sh"
 source "$SCRIPT_DIR/tests/test-name-args.sh"
 source "$SCRIPT_DIR/tests/test-flag-args.sh"
 source "$SCRIPT_DIR/tests/test-debug-flag.sh"

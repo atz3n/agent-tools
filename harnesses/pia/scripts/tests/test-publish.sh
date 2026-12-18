@@ -1,0 +1,205 @@
+#!/bin/bash
+
+if should_run_section "publish"; then
+echo ""
+echo -e "${YELLOW}=== SECTION: The '-p/--publish' option ===${NC}"
+
+# -- parser level (no Docker needed) -----------------------------------------
+
+capture_output run -p abc
+assert_exit_code 1 "$CAPTURED_EXIT" "run -p with an invalid spec should exit 1"
+assert_output_contains "Invalid port spec" "$CAPTURED_OUTPUT" "Should reject an invalid port spec"
+
+capture_output run --publish
+assert_exit_code 1 "$CAPTURED_EXIT" "run --publish without value should exit 1"
+assert_output_contains "requires a value" "$CAPTURED_OUTPUT" "Should reject missing --publish value"
+
+capture_output run --help
+assert_output_contains "--publish" "$CAPTURED_OUTPUT" "run --help should document --publish"
+assert_output_contains "0.0.0.0" "$CAPTURED_OUTPUT" "run --help should say the server must bind 0.0.0.0"
+
+capture_output ask proj -p 3000
+assert_exit_code 1 "$CAPTURED_EXIT" "ask -p should be refused"
+assert_output_contains "does not apply to 'pia ask'" "$CAPTURED_OUTPUT" "ask explains why -p is refused"
+
+eval "$(sed -n '/^log_error()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^publish_spec_parse/,/^}/p' "$AGENTS")"
+
+for spec in 3000 8080:3000 1:65535 65535:1; do
+    assert_exit_code 0 "$(publish_spec_parse "$spec" > /dev/null 2>&1; echo $?)" "publish_spec_parse accepts '$spec'"
+done
+for spec in "" "abc" "0" "65536" "99999" "1:2:3" ":" "80:" ":80" "-1" "1.2" "3000 "; do
+    assert_exit_code 1 "$(publish_spec_parse "$spec" > /dev/null 2>&1; echo $?)" "publish_spec_parse rejects '$spec'"
+done
+assert_output_contains "3000:3000" "$(publish_spec_parse 3000)" "bare PORT defaults HOSTPORT to PORT"
+assert_output_contains "8080:3000" "$(publish_spec_parse 8080:3000)" "HOSTPORT:PORT is kept as given"
+
+eval "$(sed -n '/^extract_name_and_options/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^publish_specs_from_field/,/^}/p' "$AGENTS")"
+
+PUB_OUT="$(extract_name_and_options proj -p 3000 --publish 8080:3000 -p 3000 -e FOO=bar)"
+PUB_FIELDS="$(printf '%s\n' "$PUB_OUT" | head -1)"
+assert_output_contains "proj|0|0|" "$PUB_FIELDS" "extract keeps the name and flags on line 1"
+assert_output_contains "3000:3000,8080:3000" "$(printf '%s\n' "$PUB_FIELDS" | cut -d'|' -f10)" "extract carries the parsed pairs in field 10"
+assert_output_contains "FOO=bar" "$(printf '%s\n' "$PUB_OUT" | tail -n +2)" "the -e spec still travels as an extra line"
+assert_output_contains "3000:3000
+8080:3000" "$(publish_specs_from_field "$(printf '%s\n' "$PUB_FIELDS" | cut -d'|' -f10)")" "the field becomes one sorted, deduplicated pair per line"
+if [ -z "$(publish_specs_from_field "")" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: an empty field yields no specs"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: an empty field must yield no specs"; FAIL=$((FAIL + 1))
+fi
+
+# -- which container carries the publishes -----------------------------------
+
+eval "$(sed -n '/^DIND_SUFFIX=/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^publish_target_for/,/^}/p' "$AGENTS")"
+assert_output_contains "pia-proj" "$(DOCKER_MODE="" && publish_target_for pia-proj)" "plain mode publishes on the agent"
+assert_output_contains "pia-proj" "$(DOCKER_MODE="socket" && publish_target_for pia-proj)" "--docker-host publishes on the agent"
+assert_output_contains "pia-proj-dind" "$(DOCKER_MODE="dind" && publish_target_for pia-proj)" "--docker publishes on the daemon sibling"
+assert_output_contains "pia-proj-dind" "$(DOCKER_MODE="dind-mount" && publish_target_for pia-proj)" "--docker-mount publishes on the daemon sibling"
+
+eval "$(sed -n '/^publish_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^PORT_LABEL/,/^}/p' "$AGENTS")"
+
+PUB_ARGS="$(PUBLISH_SPECS="$(printf '3000:3000\n8080:3000')" && publish_args)"
+assert_output_contains "127.0.0.1:3000:3000" "$PUB_ARGS" "publish is loopback-bound (3000)"
+assert_output_contains "127.0.0.1:8080:3000" "$PUB_ARGS" "the container port is not the host port"
+if echo "$PUB_ARGS" | grep -A1 -x -- "-p" | grep -v '^-p$' | grep -vq '^127\.0\.0\.1:'; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: every publish must bind 127.0.0.1"; FAIL=$((FAIL + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: every publish binds 127.0.0.1"; PASS=$((PASS + 1))
+fi
+if printf '%s' "$PUB_ARGS" | grep -q $'\x1f'; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the label joins pairs with the unit separator"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: the label must join pairs with \\x1f (got '$PUB_ARGS')"; FAIL=$((FAIL + 1))
+fi
+assert_output_contains "pia.ports=3000:3000" "$PUB_ARGS" "the label is stamped with the forward list"
+if [ -z "$(PUBLISH_SPECS="" && publish_args)" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: no specs, no arguments"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: an empty set must emit no arguments"; FAIL=$((FAIL + 1))
+fi
+
+eval "$(sed -n '/^IMAGE_NAME=/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_mode_active()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^ssh_agent_alive/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^run_bounded/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^log_warn/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_create_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_image_ref/,/^}/p' "$AGENTS")"
+
+PUB_AGENT="$(MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="" PUBLISH_SPECS="$(printf '3000:3000')" && build_docker_args "pia-pubargs")"
+assert_output_contains "127.0.0.1:3000:3000" "$PUB_AGENT" "build_docker_args publishes for a plain session"
+if [ "$(echo "$PUB_AGENT" | grep -nx "127.0.0.1:3000:3000" | cut -d: -f1)" -lt \
+     "$(echo "$PUB_AGENT" | grep -nx "$IMAGE_NAME" | tail -n 1 | cut -d: -f1)" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the publish precedes the image name"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: the publish must precede the image name"; FAIL=$((FAIL + 1))
+fi
+
+PUB_AGENT_DIND="$(MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="dind" PUBLISH_SPECS="$(printf '3000:3000')" && build_docker_args "pia-pubargs")"
+if echo "$PUB_AGENT_DIND" | grep -qx -- "-p"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: the agent must carry no publish in --docker (the engine refuses it)"; FAIL=$((FAIL + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the agent carries no publish in --docker (the engine refuses it)"; PASS=$((PASS + 1))
+fi
+assert_output_contains "container:pia-pubargs-dind" "$PUB_AGENT_DIND" "the --docker agent still borrows the daemon's namespace"
+
+PUB_DAEMON="$(DOCKER_MODE="dind" PUBLISH_SPECS="$(printf '3000:3000')" && dind_create_args "pia-x-dind" "pia-x" "" "sysbox" 2>/dev/null)"
+assert_output_contains "127.0.0.1:3000:3000" "$PUB_DAEMON" "the daemon sibling carries the session's publishes"
+
+# -- reading the set back ----------------------------------------------------
+
+eval "$(sed -n '/^PORT_LABEL_SEP=/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^container_ports/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^ports_match/,/^}/p' "$AGENTS")"
+
+PUB_STAMPED="$(printf '3000:3000\n8080:3000' | tr '\n' "$PORT_LABEL_SEP")"
+docker() {
+    if [ "$1" = "container" ] && [ "$3" = "-f" ]; then
+        printf '%s\n' "$PUB_STAMPED"
+        return 0
+    fi
+    return 0
+}
+assert_output_contains "3000:3000
+8080:3000" "$(DOCKER_MODE="" && container_ports pia-x)" "the stamped label decodes to one pair per line"
+ports_match "pia-x" "$(printf '3000:3000\n8080:3000')"
+assert_exit_code 0 "$?" "the same set matches, whatever order it came in"
+ports_match "pia-x" "$(printf '3000:3000\n9999:9999')"
+assert_exit_code 1 "$?" "a requested port the container lacks does not match"
+ports_match "pia-x" "$(printf '3000:3000')"
+assert_exit_code 1 "$?" "a port that has gone away does not match either — a publish set is a promise both ways"
+unset -f docker
+
+# -- end-to-end (Docker + pia image) -----------------------------------------
+
+if ! docker image inspect pia > /dev/null 2>&1; then
+    echo -e "  ${YELLOW}SKIP${NC}: pia image not built — publishing end-to-end tests skipped"
+else
+    PUB_T="pia-test-pub"
+    register_test_container "$PUB_T"
+
+    timeout 20 bash "$AGENTS" create "$PUB_T" -p 8123 >/dev/null 2>&1 || true
+    PUB_BOUND="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_T" 2>/dev/null)"
+    assert_output_contains '"HostIp":"127.0.0.1"' "$PUB_BOUND" "a created session is bound to loopback only"
+    assert_output_contains '"HostPort":"8123"' "$PUB_BOUND" "the created session carries the requested host port"
+
+    docker start "$PUB_T" >/dev/null 2>&1 || true
+    docker exec -d "$PUB_T" python3 -m http.server 8123 --bind 0.0.0.0 >/dev/null 2>&1 || true
+    sleep 1
+    PUB_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PUB_T" 2>/dev/null)"
+    PUB_CODE="$(docker exec "$PUB_T" python3 -c "import urllib.request;print(urllib.request.urlopen('http://${PUB_IP}:8123',timeout=5).status)" 2>/dev/null)"
+    assert_output_contains "200" "$PUB_CODE" "the published path (interface address) serves a 0.0.0.0 bind"
+
+    docker exec -d "$PUB_T" python3 -m http.server 8124 --bind 127.0.0.1 >/dev/null 2>&1 || true
+    sleep 1
+    PUB_LOOP="$(docker exec "$PUB_T" python3 -c "
+import urllib.request
+try:
+    urllib.request.urlopen('http://${PUB_IP}:8124', timeout=3)
+    print('served')
+except Exception as e:
+    print('refused')" 2>/dev/null)"
+    assert_output_contains "refused" "$PUB_LOOP" "a loopback-only bind is not reachable through a publish"
+
+    PUB_BEFORE="$(docker inspect -f '{{.Id}}' "$PUB_T" 2>/dev/null)"
+    timeout 30 bash "$AGENTS" restart "$PUB_T" -p 8123 -p 8130 >/dev/null 2>&1 || true
+    PUB_AFTER="$(docker inspect -f '{{.Id}}' "$PUB_T" 2>/dev/null)"
+    if [ -n "$PUB_BEFORE" ] && [ "$PUB_BEFORE" != "$PUB_AFTER" ]; then
+        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a changed port set recreates the session"; PASS=$((PASS + 1))
+    else
+        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: a changed port set must recreate (before=$PUB_BEFORE after=$PUB_AFTER)"; FAIL=$((FAIL + 1))
+    fi
+    PUB_BOUND="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_T" 2>/dev/null)"
+    assert_output_contains '"HostPort":"8130"' "$PUB_BOUND" "the recreated session carries the new host port"
+
+    docker stop "$PUB_T" >/dev/null 2>&1 || true
+    timeout 30 bash "$AGENTS" restart "$PUB_T" >/dev/null 2>&1 || true
+    PUB_BOUND="$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_T" 2>/dev/null)"
+    assert_output_contains '"HostPort":"8130"' "$PUB_BOUND" "a restart with no -p carries the port set over"
+
+    timeout 20 bash "$AGENTS" rm "$PUB_T" >/dev/null 2>&1 || true
+
+    if docker image ls --format '{{.Repository}}' | grep -qx pia-dind; then
+        PUB_D="pia-test-pub-dind"
+        register_test_container "$PUB_D" "$PUB_D-dind"
+        timeout 120 bash "$AGENTS" create "$PUB_D" --docker -p 8131 >/dev/null 2>&1 || true
+        assert_output_contains '"HostPort":"8131"' \
+            "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_D-dind" 2>/dev/null)" \
+            "in --docker the daemon sibling carries the publish — it owns the namespace"
+        assert_output_contains "{}" \
+            "$(docker inspect -f '{{json .HostConfig.PortBindings}}' "$PUB_D" 2>/dev/null)" \
+            "the --docker agent publishes nothing of its own"
+        timeout 60 bash "$AGENTS" rm "$PUB_D" >/dev/null 2>&1 || true
+    else
+        echo -e "  ${YELLOW}SKIP${NC}: pia-dind image not built — the --docker publishing check is skipped"
+    fi
+fi
+fi

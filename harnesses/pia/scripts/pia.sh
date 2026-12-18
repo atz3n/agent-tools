@@ -21,6 +21,9 @@ NETWORK_SUBNET="${PIA_NETWORK_SUBNET:-10.197.0.0/16}"
 ENV_SPECS=""
 ENV_LABEL="pia.user-env"
 ENV_LABEL_SEP=$'\x1f'
+PUBLISH_SPECS=""
+PORT_LABEL="pia.ports"
+PORT_LABEL_SEP=$'\x1f'
 
 
 ###################################################################################################
@@ -189,6 +192,17 @@ Command options (run/create/restart):
                      host's value (like 'docker run -e NAME'). Survives
                      'pia restart' (unchanged specs resume, changed ones
                      recreate, omitted specs carry over).
+  -p, --publish <[HOSTPORT:]PORT>
+                     Publish the container's port PORT on the host's loopback
+                     (repeatable): host 127.0.0.1:HOSTPORT reaches it, HOSTPORT
+                     defaults to PORT. A publish dials the container's own
+                     interface address, so the server inside must bind 0.0.0.0
+                     ('npm run dev -- --host'). Publishing is fixed at creation:
+                     a changed set recreates the container, an omitted set
+                     carries over. In --docker sessions the publishes go on the
+                     'NAME-dind' daemon, whose network namespace is the one the
+                     port belongs to — a nested container's published port is
+                     reached by publishing that same port here.
   -s, --ssh          Forward the host SSH agent socket into the container at
                      /tmp/ssh-agent.sock. The mount is frozen to the socket the
                      host path pointed at when the container was created, so it
@@ -218,8 +232,9 @@ Command options (restart):
                      re-creates the container only when the given flags
                      actually differ from its current config, or when its
                      forwarded SSH agent socket went stale. The -e/--env
-                     environment carries over on every recreate — --fresh
-                     resets the pi session, not the environment.
+                     environment and the -p/--publish port set carry over on
+                     every recreate — --fresh resets the pi session, not the
+                     environment or the published ports.
 
 Command options (monitor):
   -i, --interval <sec>  Seconds per resource sample (default: 1)
@@ -241,6 +256,8 @@ Examples:
   $(basename "$0") run -m /path/to/proj # Start with mount, auto name
   $(basename "$0") run proj -m . --ssh  # Start with name, mount, and SSH
   $(basename "$0") run mail -e THUNDERBIRD_PROXY_TOKEN # ... forwarding a host env var
+  $(basename "$0") run proj -p 3000      # host 127.0.0.1:3000 -> a server bound 0.0.0.0:3000
+  $(basename "$0") restart proj -p 8080:3000 # a different host port (recreates the container)
   $(basename "$0") run proj --docker    # Start with a throwaway sibling Docker daemon
   $(basename "$0") run proj -m . --docker-mount # ... daemon sees /workspace (bind mounts work)
   $(basename "$0") run proj --docker-host # Host socket (host-root-equivalent!)
@@ -278,10 +295,12 @@ extract_name_and_options() {
     local name=""
     local in_mount_value=0
     local in_env_value=0
+    local in_port_value=0
     local help_requested=0
     local invalid_option=0
     local mount_dir=""
     local env_specs=""
+    local port_specs=""
     local ssh_flag=""
     local debug_flag=""
     local docker_mode=""
@@ -307,12 +326,27 @@ extract_name_and_options() {
             continue
         fi
 
+        if [ "$in_port_value" -eq 1 ]; then
+            local port_pair
+            if port_pair="$(publish_spec_parse "$arg")"; then
+                port_specs="${port_specs:+$port_specs,}${port_pair}"
+            else
+                log_error "Invalid port spec: '${arg}' (expected PORT or HOSTPORT:PORT, 1-65535)."
+                invalid_option=1
+            fi
+            in_port_value=0
+            continue
+        fi
+
         case "$arg" in
             -m|--mount)
                 in_mount_value=1
                 ;;
             -e|--env)
                 in_env_value=1
+                ;;
+            -p|--publish)
+                in_port_value=1
                 ;;
             -s|--ssh)
                 ssh_flag="yes"
@@ -360,8 +394,12 @@ extract_name_and_options() {
         log_error "Option '--env' requires a value (NAME or NAME=VALUE)."
         missing_value=1
     fi
+    if [ "$in_port_value" -eq 1 ]; then
+        log_error "Option '--publish' requires a value (PORT or HOSTPORT:PORT)."
+        missing_value=1
+    fi
 
-    printf '%s\n' "${name}|${help_requested}|${invalid_option}|${mount_dir:-}|${ssh_flag:-}|${debug_flag:-}|${docker_mode:-}|${missing_value}|${fresh_flag:-}"
+    printf '%s\n' "${name}|${help_requested}|${invalid_option}|${mount_dir:-}|${ssh_flag:-}|${debug_flag:-}|${docker_mode:-}|${missing_value}|${fresh_flag:-}|${port_specs:-}"
     if [ -n "$env_specs" ]; then
         printf '%s\n' "$env_specs"
     fi
@@ -520,6 +558,65 @@ prepare_agent_network() {
     return 0
 }
 
+# "PORT" or "HOSTPORT:PORT" -> "HOSTPORT:PORT"; anything else returns non-zero.
+publish_spec_parse() {
+    local spec="$1" host target
+    case "$spec" in
+        "") return 1 ;;
+        *:*)
+            host="${spec%%:*}"; target="${spec#*:}"
+            case "$target" in *:*) return 1 ;; esac
+            ;;
+        *) host="$spec"; target="$spec" ;;
+    esac
+    case "$host" in ""|*[!0-9]*) return 1 ;; esac
+    case "$target" in ""|*[!0-9]*) return 1 ;; esac
+    [ "$host" -ge 1 ] && [ "$host" -le 65535 ] || return 1
+    [ "$target" -ge 1 ] && [ "$target" -le 65535 ] || return 1
+    printf '%s\n' "$host:$target"
+}
+
+# The parsed set, as the newline-joined list the argument builders read.
+publish_specs_from_field() {
+    [ -n "${1:-}" ] || return 0
+    printf '%s\n' "$1" | tr ',' '\n' | sort -u | sed '/^$/d'
+}
+
+# The container that carries a session's publishes. A port belongs to a network
+# namespace, and in --docker modes the agent borrows the daemon's, where the
+# engine refuses port publishing — so the sibling that owns it publishes.
+publish_target_for() {
+    case "${DOCKER_MODE:-}" in
+        dind|dind-mount) printf '%s\n' "${1}${DIND_SUFFIX}" ;;
+        *)               printf '%s\n' "$1" ;;
+    esac
+}
+
+# -p/--label arguments for the container that carries the publishes; prints
+# nothing when there are none.
+publish_args() {
+    [ -n "${PUBLISH_SPECS:-}" ] || return 0
+    local pair
+    while IFS= read -r pair; do
+        [ -n "$pair" ] || continue
+        printf '%s\n' "-p" "127.0.0.1:${pair%%:*}:${pair#*:}"
+    done <<< "$PUBLISH_SPECS"
+    printf '%s\n' "--label" \
+        "${PORT_LABEL}=$(printf '%s' "$PUBLISH_SPECS" | tr '\n' "$PORT_LABEL_SEP")"
+}
+
+# A publish is the one create-time argument that can fail for a reason the
+# engine's own message buries under "failed to create container".
+warn_publish_conflict() {
+    [ -n "${PUBLISH_SPECS:-}" ] || return 0
+    local pair out=""
+    while IFS= read -r pair; do
+        [ -n "$pair" ] || continue
+        out="${out:+$out }127.0.0.1:${pair%%:*}"
+    done <<< "$PUBLISH_SPECS"
+    log_error "This container publishes ${out} — a host port already in use fails the create."
+}
+
 build_docker_args() {
     local name="$1"
     local spec
@@ -582,6 +679,10 @@ build_docker_args() {
         done <<< "$ENV_SPECS"
         printf '%s\n' "--label" \
             "${ENV_LABEL}=$(printf '%s' "$ENV_SPECS" | tr '\n' "$ENV_LABEL_SEP")"
+    fi
+
+    if ! dind_mode_active; then
+        publish_args
     fi
 
     echo "$IMAGE_NAME"
@@ -830,6 +931,8 @@ dind_create_args() {
 
     printf '%s\n' "--network" "$NETWORK_NAME"
 
+    publish_args
+
     printf '%s\n' "-e"
     echo "DOCKER_TLS_CERTDIR="
     printf '%s\n' "-e"
@@ -872,7 +975,7 @@ apply_dind_fence() {
 start_dind_sibling() {
     local name="$1"
     local workspace="${2:-}"
-    local dind image runtime existing_ws
+    local dind image runtime existing_ws existing_ports want_ports
     dind="$(dind_name_for "$name")"
     if ! image="$(dind_image_ref)"; then
         log_error "Cannot determine the daemon image — guard policy version unavailable."
@@ -886,8 +989,11 @@ start_dind_sibling() {
             return 1
         fi
         existing_ws="$(docker container inspect -f '{{ index .Config.Labels "pia-dind-mounts" }}' "$dind" 2>/dev/null)"
-        if [ "$existing_ws" != "$workspace" ]; then
-            log_info "Daemon '${dind}' has a different workspace ('${existing_ws:-none}'); recreating it."
+        existing_ports="$(docker container inspect -f "{{ index .Config.Labels \"${PORT_LABEL}\" }}" "$dind" 2>/dev/null)"
+        [ "$existing_ports" = "<no value>" ] && existing_ports=""
+        want_ports="$(printf '%s' "${PUBLISH_SPECS:-}" | tr '\n' "$PORT_LABEL_SEP")"
+        if [ "$existing_ws" != "$workspace" ] || [ "$existing_ports" != "$want_ports" ]; then
+            log_info "Daemon '${dind}' was created with a different workspace or published-port set; recreating it."
             log_cmd "docker rm -f -v ${dind}"
             docker rm -f -v "$dind" > /dev/null 2>&1 || true
         else
@@ -931,6 +1037,7 @@ start_dind_sibling() {
     log_cmd "docker run -d ${args[*]}"
     if ! docker run -d "${args[@]}" > /dev/null; then
         log_error "Failed to create daemon container '${dind}'."
+        warn_publish_conflict
         return 1
     fi
 
@@ -1230,6 +1337,28 @@ env_specs_match() {
     done <<< "$specs"
 }
 
+# The published set a session currently carries, read from whichever container
+# holds it, as "HOSTPORT:PORT" lines.
+container_ports() {
+    local target stamped
+    target="$(publish_target_for "$1")"
+    stamped="$(docker container inspect -f "{{ index .Config.Labels \"${PORT_LABEL}\" }}" "$target" 2>/dev/null)" || true
+    if [ -z "$stamped" ] || [ "$stamped" = "<no value>" ]; then
+        return 0
+    fi
+    printf '%s\n' "$stamped" | tr "$PORT_LABEL_SEP" '\n'
+}
+
+# Unlike an environment, where a container can hold more than was asked for, a
+# publish set is a promise in both directions: a port that is gone must recreate
+# as much as one that is missing.
+ports_match() {
+    local want have
+    want="$(printf '%s\n' "${2:-}" | sed '/^$/d' | sort -u)"
+    have="$(container_ports "$1" | sort -u)"
+    [ "$want" = "$have" ]
+}
+
 save_session_state() {
     local name="$1"
     local tmp
@@ -1304,6 +1433,7 @@ cmd_create() {
     local result
     result="$(extract_name_and_options "$@")"
     ENV_SPECS="$(printf '%s\n' "$result" | tail -n +2)"
+    PUBLISH_SPECS="$(publish_specs_from_field "$(printf '%s\n' "$result" | head -1 | cut -d'|' -f10)")"
     result="$(printf '%s\n' "$result" | head -1)"
     name="$(echo "$result" | cut -d'|' -f1)"
     help_req="$(echo "$result" | cut -d'|' -f2)"
@@ -1373,6 +1503,7 @@ cmd_create() {
     if ! docker create "${docker_args[@]}" > /dev/null; then
         if dind_mode_active; then remove_dind_siblings "$name"; fi
         log_error "Failed to create container '${name}'."
+        warn_publish_conflict
         log_error "Make sure the image '${IMAGE_NAME}' exists. Run './scripts/build-docker.sh' first."
         exit 1
     fi
@@ -1388,6 +1519,7 @@ cmd_run() {
     local result
     result="$(extract_name_and_options "$@")"
     ENV_SPECS="$(printf '%s\n' "$result" | tail -n +2)"
+    PUBLISH_SPECS="$(publish_specs_from_field "$(printf '%s\n' "$result" | head -1 | cut -d'|' -f10)")"
     result="$(printf '%s\n' "$result" | head -1)"
     name="$(echo "$result" | cut -d'|' -f1)"
     help_req="$(echo "$result" | cut -d'|' -f2)"
@@ -1460,6 +1592,10 @@ cmd_run() {
                 log_warn "Container '${name}' was created with a different environment — -e/--env is unchanged."
                 log_warn "Recreate it with 'pia restart ${name} -e ...'."
             fi
+            if [ -n "${PUBLISH_SPECS:-}" ] && ! ports_match "$name" "$PUBLISH_SPECS"; then
+                log_warn "Container '${name}' was created with different published ports — -p/--publish is unchanged."
+                log_warn "Recreate it with 'pia restart ${name} -p ...'."
+            fi
             ensure_dind_siblings_started "$name"
             local exit_code=0
             attach_session "$name" || exit_code=$?
@@ -1488,6 +1624,7 @@ cmd_run() {
     if ! docker run -d "${docker_args[@]}" > /dev/null; then
         if dind_mode_active; then remove_dind_siblings "$name"; fi
         log_error "Failed to create container '${name}'."
+        warn_publish_conflict
         log_error "Make sure the image '${IMAGE_NAME}' exists. Run './scripts/build-docker.sh' first."
         exit 1
     fi
@@ -1661,9 +1798,10 @@ recreate_container() {
     local name="$1" fresh="${2:-}"
     RECREATE_SESSION_RESTORED=""
 
-    local cur_mount cur_ssh cur_mode cur_user_env
+    local cur_mount cur_ssh cur_mode cur_user_env cur_ports
     { IFS= read -r cur_mount; IFS= read -r cur_ssh; IFS= read -r cur_mode; } < <(container_run_config "$name")
     cur_user_env="$(container_user_env "$name")"
+    cur_ports="$(container_ports "$name")"
 
     log_info "Stopping container '${name}'..."
     log_cmd "docker stop ${name}"
@@ -1694,6 +1832,7 @@ recreate_container() {
         fi
     fi
     if [ -z "${ENV_SPECS:-}" ] && [ -n "$cur_user_env" ]; then ENV_SPECS="$cur_user_env"; fi
+    if [ -z "${PUBLISH_SPECS:-}" ] && [ -n "$cur_ports" ]; then PUBLISH_SPECS="$cur_ports"; fi
 
     if ! prepare_agent_network; then
         if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
@@ -1717,6 +1856,7 @@ recreate_container() {
         if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
         if dind_mode_active; then remove_dind_siblings "$name"; fi
         log_error "Failed to create container '${name}'."
+        warn_publish_conflict
         log_error "Make sure the image '${IMAGE_NAME}' exists. Run './scripts/build-docker.sh' first."
         return 1
     fi
@@ -1733,6 +1873,7 @@ cmd_restart() {
     local result
     result="$(extract_name_and_options "$@")"
     ENV_SPECS="$(printf '%s\n' "$result" | tail -n +2)"
+    PUBLISH_SPECS="$(publish_specs_from_field "$(printf '%s\n' "$result" | head -1 | cut -d'|' -f10)")"
     result="$(printf '%s\n' "$result" | head -1)"
     name="$(echo "$result" | cut -d'|' -f1)"
     help_req="$(echo "$result" | cut -d'|' -f2)"
@@ -1803,6 +1944,9 @@ cmd_restart() {
     fi
     if [ -n "${ENV_SPECS:-}" ] && ! env_specs_match "$name" "$ENV_SPECS"; then
         flags_changed="yes"; changed_list="${changed_list:+$changed_list, }env"
+    fi
+    if [ -n "${PUBLISH_SPECS:-}" ] && ! ports_match "$name" "$PUBLISH_SPECS"; then
+        flags_changed="yes"; changed_list="${changed_list:+$changed_list, }published ports"
     fi
     if [ -n "$cur_ssh" ] && ssh_needs_rebind "$name"; then
         flags_changed="yes"; changed_list="${changed_list:+$changed_list, }ssh (stale agent socket)"
@@ -2711,6 +2855,12 @@ cmd_ask() {
                 fi
                 ask_mount="$2"
                 shift 2 ;;
+            -p|--publish)
+                log_error "Option '--publish' does not apply to 'pia ask': an ephemeral ask is"
+                log_error "removed the moment the prompt ends, and a named container already"
+                log_error "has its port set. Publish with 'pia run' or 'pia create', or"
+                log_error "recreate with 'pia restart NAME -p ...'."
+                exit 1 ;;
             *)
                 if [ -z "$name" ]; then
                     name="$1"
@@ -2786,6 +2936,7 @@ cmd_ask() {
         if ! docker run -d "${docker_args[@]}" > /dev/null; then
             if dind_mode_active; then remove_dind_siblings "$name"; fi
             log_error "Failed to create container '${name}'."
+        warn_publish_conflict
             exit 1
         fi
         wait_running "$name" || log_warn "Container '${name}' did not report running — trying anyway."
@@ -3259,7 +3410,7 @@ doctor_fix_ssh() {
             log_warn "Container '${name}' no longer carries an ssh mount — skipped."
             continue
         fi
-        MOUNT_DIR="" SSH_FLAG="yes" DOCKER_MODE="" ENV_SPECS=""
+        MOUNT_DIR="" SSH_FLAG="yes" DOCKER_MODE="" ENV_SPECS="" PUBLISH_SPECS=""
         if ! recreate_container "$name" ""; then
             log_error "Failed to re-bind '${name}'."
             rc=1
@@ -3375,7 +3526,7 @@ doctor_fix_guard() {
             rc=1
             continue
         fi
-        MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="" ENV_SPECS=""
+        MOUNT_DIR="" SSH_FLAG="" DOCKER_MODE="" ENV_SPECS="" PUBLISH_SPECS=""
         if ! recreate_container "$name" ""; then
             log_error "Failed to repair '${name}'."
             rc=1
