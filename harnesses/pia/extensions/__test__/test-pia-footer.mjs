@@ -49,6 +49,10 @@ afterEach(() => {
 	delete process.env[FLAGS_ENV];
 });
 
+// the suite is often run from inside a live pia session, which exports both
+delete process.env[NAME_ENV];
+delete process.env[FLAGS_ENV];
+
 test("sets the footer status to the container name", async () => {
 	process.env[NAME_ENV] = "pia-my-project";
 	const session_start = await load();
