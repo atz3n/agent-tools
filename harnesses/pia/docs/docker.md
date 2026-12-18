@@ -252,6 +252,11 @@ tier keeps its own outbound routes, and a container attached to a second network
 would have an address the rule does not name — the reason the compose files stop
 short of giving them one.
 
+The inbound direction is handled without touching the rule: exposing a nested
+server to the host runs through 'pia expose', whose forwarder originates inside
+the session's namespace so its traffic never crosses this chain — see
+[port-forwarding.md](port-forwarding.md).
+
 What the rule is not: a containment boundary the daemon's owner cannot undo.
 It is a route rule inside a namespace the agent's own daemon controls, and on
 plain runc that daemon is host-kernel root (issue #34 covers that blast radius).

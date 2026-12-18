@@ -526,11 +526,13 @@ doctor_refusals="$(AGENTS="$AGENTS" bash -c '
     docker(){ return 0; }
     ( cmd_doctor fix docker-socket ); echo "rc=$?"
     ( cmd_doctor fix runtime ); echo "rc=$?"
+    ( cmd_doctor fix ports ); echo "rc=$?"
     ( cmd_doctor fix bogus ); echo "rc=$?"' 2>&1)"
 if echo "$doctor_refusals" | grep -qF "Fix area 'docker-socket' is report-only" \
    && echo "$doctor_refusals" | grep -qF "Fix area 'runtime' is report-only" \
-   && echo "$doctor_refusals" | grep -qF "Unknown fix area: bogus. Fixable: network, ssh, dind, guard. Report-only: docker-socket, runtime." \
-   && [ "$(printf '%s\n' "$doctor_refusals" | grep -c 'rc=1')" -eq 3 ]; then
+   && echo "$doctor_refusals" | grep -qF "Fix area 'ports' is report-only" \
+   && echo "$doctor_refusals" | grep -qF "Unknown fix area: bogus. Fixable: network, ssh, dind, guard. Report-only: docker-socket, runtime, ports." \
+   && [ "$(printf '%s\n' "$doctor_refusals" | grep -c 'rc=1')" -eq 4 ]; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: report-only refusals and the unknown-area listing all exit 1"; PASS=$((PASS + 1))
 else
     TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: fix dispatch (got: $doctor_refusals)"; FAIL=$((FAIL + 1))

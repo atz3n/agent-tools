@@ -21,6 +21,11 @@ NETWORK_SUBNET="${PIA_NETWORK_SUBNET:-10.197.0.0/16}"
 ENV_SPECS=""
 ENV_LABEL="pia.user-env"
 ENV_LABEL_SEP=$'\x1f'
+PORTFWD_SUFFIX="-fwd"
+PORTFWD_LABEL="pia.forwards"
+PORTFWD_LABEL_SEP=$'\x1f'
+PORTFWD_MUX_PORT=38117
+PORTFWD_SCRIPT="/usr/local/bin/pia-portfwd"
 
 
 ###################################################################################################
@@ -89,7 +94,8 @@ pia_ps_all() {
 
 pia_ps() {
     local dind_names
-    dind_names="$(docker ps -a --filter "label=pia-role=dind" --format '{{.Names}}' 2>/dev/null)"
+    dind_names="$(docker ps -a --filter "label=pia-role=dind" --format '{{.Names}}' 2>/dev/null)
+$(docker ps -a --filter "label=pia-role=portfwd" --format '{{.Names}}' 2>/dev/null)"
     pia_ps_all "$@" | PIA_DIND_NAMES="$dind_names" awk -F'\t' '
         BEGIN { n = split(ENVIRON["PIA_DIND_NAMES"], a, "\n"); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1 }
         !skip[$2]
@@ -133,7 +139,8 @@ Commands:
   remove [NAME]              Remove a named container
   rm    [NAME]               Alias for remove
   list  [OPTIONS]              List all agent containers (-a/--all also shows
-                               the throwaway 'dind' daemon containers)
+                               the throwaway 'dind' daemons and the
+                               port-forwarding sidecars)
   ls                           Alias for list
   clean                      Remove all stopped agent containers (except kept pia-keep-*)
   resume                     Start the most recently stopped agent container and continue its last pi session
@@ -161,16 +168,27 @@ Commands:
   keep    [NAME] [SUFFIX]    Protect a container from 'pia clean' (rename to pia-keep-*)
   unkeep  [NAME]             Remove the keep protection (rename back to pia-*)
   rename  [NAME] [NEW]       Rename a container
+  expose  [NAME] [HOSTPORT:]PORT
+                            Forward the host loopback port HOSTPORT (default:
+                            PORT) to the session's own localhost:PORT — a dev
+                            server inside the session (or inside its --docker
+                            daemon) becomes reachable at 127.0.0.1:HOSTPORT on
+                            the host; the session must be running
+  expose  ls [NAME]          List port forwards (all sessions, or NAME's)
+  unexpose [NAME] ([HOSTPORT:]PORT | all)
+                            Remove one forward (by host port) or all of a
+                            session's forwards
   doctor                  Report what is wrong with the setup (network, host
                             exposure, ssh forwards, throwaway daemons, guard
-                            policy, docker socket, sandboxed runtime) and exit
+                            policy, docker socket, sandboxed runtime, port
+                            forwards) and exit
                             non-zero when anything is found; changes nothing
   doctor fix network      Rebuild the 'pia-network' network on the configured subnet,
                             moving its containers without stopping any of them
   doctor fix ssh|dind|guard
                             Repair the sessions the named area reports — every
-                            repair states what it destroys; 'docker-socket' and
-                            'runtime' are report-only
+                            repair states what it destroys; 'docker-socket',
+                            'runtime' and 'ports' are report-only
 
 If NAME is omitted, a random name is generated (pia-XXXXXXXX).
 
@@ -232,8 +250,9 @@ Command options (urls):
   -h, --help            Display help message
 
 Command options (ls):
-  -a, --all             Also list the throwaway 'dind' daemon containers
-                        (plumbing, hidden by default)
+  -a, --all             Also list the throwaway 'dind' daemon containers and
+                        the port-forwarding sidecars (plumbing, hidden by
+                        default)
 
 Examples:
   $(basename "$0") run                  # Start with auto-generated name
@@ -271,6 +290,10 @@ Examples:
   $(basename "$0") keep zzz my-session     # Keep with explicit name (→ pia-keep-my-session)
   $(basename "$0") unkeep my-project       # Remove protection (→ pia-my-project)
   $(basename "$0") rename old-name new-name # Rename a container
+  $(basename "$0") expose myproj 3000       # host 127.0.0.1:3000 -> the session's dev server on :3000
+  $(basename "$0") expose myproj 8080:3000  # ... under a different host port
+  $(basename "$0") expose ls                 # what is forwarded right now?
+  $(basename "$0") unexpose myproj 3000      # release the host port again
 EOF
 }
 
@@ -1057,6 +1080,402 @@ warn_dind_dead() {
     log_warn "Daemon '${dind}' is stopped while the agent runs: nested docker AND the agent's network are dead (${why}) — investigate: pia dindlog ${name#pia-}; recover: docker start ${dind} && docker restart ${name}; run 'pia doctor' for details"
 }
 
+###################################################################################################
+# PORT FORWARDING
+###################################################################################################
+
+portfwd_name_for() {
+    echo "${1}${PORTFWD_SUFFIX}"
+}
+
+# "PORT" or "HOSTPORT:PORT" -> "HOSTPORT:PORT"; invalid specs return non-zero.
+portfwd_spec_parse() {
+    local spec="$1" host target
+    case "$spec" in
+        "") return 1 ;;
+        *:*)
+            host="${spec%%:*}"; target="${spec#*:}"
+            case "$target" in *:*) return 1 ;; esac
+            ;;
+        *) host="$spec"; target="$spec" ;;
+    esac
+    case "$host" in ""|*[!0-9]*) return 1 ;; esac
+    case "$target" in ""|*[!0-9]*) return 1 ;; esac
+    [ "$host" -ge 1 ] && [ "$host" -le 65535 ] || return 1
+    [ "$target" -ge 1 ] && [ "$target" -le 65535 ] || return 1
+    echo "$host:$target"
+}
+
+portfwd_encode() {
+    local out="" line
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        out="${out:+${out}${PORTFWD_LABEL_SEP}}${line}"
+    done
+    printf '%s' "$out"
+}
+
+portfwd_decode() {
+    [ -n "${1:-}" ] || return 0
+    printf '%s\n' "$1" | tr "$PORTFWD_LABEL_SEP" '\n'
+}
+
+portfwd_siblings_for() {
+    local name="$1" cand role
+    for cand in "$(portfwd_name_for "$name")" \
+                "$(docker ps -a --filter "label=pia-role=portfwd" --filter "label=pia-parent=${name}" --format '{{.Names}}' 2>/dev/null)"; do
+        [ -n "$cand" ] || continue
+        container_exists "$cand" || continue
+        role="$(docker container inspect -f '{{ index .Config.Labels "pia-role" }}' "$cand" 2>/dev/null || true)"
+        [ "$role" = "portfwd" ] || continue
+        echo "$cand"
+    done | sort -u
+}
+
+# The container whose network namespace holds the session's localhost: the agent
+# itself, or its dind sibling when the agent shares the daemon's namespace. The
+# sidecar dials this name; the multiplexer is exec'd into the AGENT regardless,
+# because a shared namespace is reachable from either container's processes and
+# only the pia image is guaranteed to carry python3.
+portfwd_upstream_for() {
+    local name="$1" mode dind
+    { IFS= read -r _; IFS= read -r _; IFS= read -r mode; } < <(container_run_config "$name")
+    case "$mode" in
+        dind|dind-mount)
+            dind="$(dind_siblings_for "$name" | head -1)"
+            echo "${dind:-$(dind_name_for "$name")}"
+            ;;
+        *) echo "$name" ;;
+    esac
+}
+
+portfwd_list_get() {
+    local sidecar value
+    sidecar="$(portfwd_siblings_for "$1" | head -1)"
+    [ -n "$sidecar" ] || return 0
+    value="$(docker container inspect -f "{{ index .Config.Labels \"${PORTFWD_LABEL}\" }}" "$sidecar" 2>/dev/null)" || true
+    [ -n "$value" ] && [ "$value" != "<no value>" ] || return 0
+    portfwd_decode "$value"
+}
+
+# Args for the sidecar's docker run, one per line: every publish bound to
+# loopback, the forward list stamped as the label callers read back.
+portfwd_sidecar_args() {
+    local agent="$1" upstream="$2"
+    shift 2
+    local image sidecar encoded pair label
+    image="$(docker container inspect -f '{{.Image}}' "$agent" 2>/dev/null)" || return 1
+    [ -n "$image" ] || return 1
+    sidecar="$(portfwd_name_for "$agent")"
+
+    echo "--name"; echo "$sidecar"
+    while IFS= read -r label; do echo "$label"; done < <(project_labels "$sidecar")
+    echo "--label"; echo "pia-role=portfwd"
+    echo "--label"; echo "pia-parent=${agent}"
+    encoded="$(printf '%s\n' "$@" | portfwd_encode)"
+    echo "--label"; echo "${PORTFWD_LABEL}=${encoded}"
+    for pair in "$@"; do
+        echo "-p"; echo "127.0.0.1:${pair%%:*}:${pair%%:*}"
+    done
+    printf '%s\n' "--network" "$NETWORK_NAME"
+    echo "--entrypoint"; echo "python3"
+    echo "$image"
+    echo "$PORTFWD_SCRIPT"
+    echo "sidecar"
+    echo "$upstream"
+    echo "$PORTFWD_MUX_PORT"
+    for pair in "$@"; do echo "$pair"; done
+}
+
+portfwd_mux_alive() {
+    run_bounded 5 docker exec "$1" python3 -c "
+import socket
+s = socket.create_connection(('127.0.0.1', ${PORTFWD_MUX_PORT}), 2)
+s.sendall(b'PING\n')
+assert s.recv(8) == b'PONG\n'
+s.close()
+" > /dev/null 2>&1
+}
+
+portfwd_mux_ensure() {
+    local upstream="$1"
+    portfwd_mux_alive "$upstream" && return 0
+    log_cmd "docker exec -d ${upstream} python3 ${PORTFWD_SCRIPT} multiplex ${PORTFWD_MUX_PORT}"
+    docker exec -d "$upstream" python3 "$PORTFWD_SCRIPT" multiplex "$PORTFWD_MUX_PORT" > /dev/null 2>&1 || true
+    portfwd_mux_alive "$upstream"
+}
+
+# The sidecar must outlive its first breath: a missing script or a bad
+# argument exits 2 within milliseconds, and 'expose' must not call that up.
+portfwd_sidecar_settles() {
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        container_is_running "$1" || return 1
+        sleep 0.2
+    done
+    container_is_running "$1"
+}
+
+# Recreate the session's sidecar with exactly the given HOST:PORT pairs (none =
+# remove it). A failed publish is rolled back to the previous sidecar so the
+# session never ends up with less than it had.
+portfwd_rebuild() {
+    local agent="$1"; shift
+    local old_list sidecar upstream rollback_file
+    old_list="$(portfwd_list_get "$agent")"
+    upstream="$(portfwd_upstream_for "$agent")"
+    sidecar="$(portfwd_name_for "$agent")"
+
+    rollback_file="$(mktemp)"
+    if [ -n "$old_list" ]; then
+        portfwd_sidecar_args "$agent" "$upstream" $old_list > "$rollback_file" || true
+    fi
+
+    log_cmd "docker rm -f ${sidecar}"
+    docker rm -f "$sidecar" > /dev/null 2>&1 || true
+
+    if [ "$#" -eq 0 ]; then
+        rm -f "$rollback_file"
+        return 0
+    fi
+
+    local args=() a
+    while IFS= read -r a; do args+=("$a"); done < <(portfwd_sidecar_args "$agent" "$upstream" "$@")
+    log_cmd "docker run -d ${args[*]}"
+    if ! docker run -d "${args[@]}" > /dev/null 2>&1 || ! portfwd_sidecar_settles "$sidecar"; then
+        docker rm -f "$sidecar" > /dev/null 2>&1 || true
+        if [ -s "$rollback_file" ]; then
+            local old_args=()
+            while IFS= read -r a; do old_args+=("$a"); done < "$rollback_file"
+            docker run -d "${old_args[@]}" > /dev/null 2>&1 ||
+                log_error "Rollback of forwarder '${sidecar}' failed — recreate it with 'pia expose'."
+        fi
+        rm -f "$rollback_file"
+        return 1
+    fi
+    rm -f "$rollback_file"
+    return 0
+}
+
+remove_portfwd_siblings() {
+    local s
+    for s in $(portfwd_siblings_for "$1"); do
+        log_cmd "docker rm -f -v ${s}"
+        docker rm -f -v "$s" > /dev/null 2>&1 || true
+    done
+}
+
+portfwd_follow_rename() {
+    local old="$1" new="$2" list
+    list="$(portfwd_list_get "$old")"
+    [ -n "$list" ] || return 0
+    remove_portfwd_siblings "$old"
+    if ! portfwd_rebuild "$new" $list; then
+        log_warn "Forwards of '${old}' could not be re-created under '${new}' — re-run 'pia expose ${new#pia-} <port>'."
+    fi
+}
+
+# Bring-up hook: sessions start, forwards come back. Never fails the session.
+ensure_forwards_established() {
+    local name="$1" list sidecar
+    list="$(portfwd_list_get "$name")"
+    [ -n "$list" ] || return 0
+    sidecar="$(portfwd_name_for "$name")"
+    if ! container_is_running "$sidecar"; then
+        log_info "Restoring port forwards for '${name}'..."
+        portfwd_rebuild "$name" $list || \
+            log_warn "Forwarder for '${name}' could not be restored — re-run 'pia expose ${name#pia-} <port>'."
+    fi
+    portfwd_mux_ensure "$name" || \
+        log_warn "Forwarder endpoint in '${name}' is not answering — forwarded ports refuse; rebuild the image and restart the session if this persists."
+    return 0
+}
+
+# Some engines publish a port that a foreign process already listens on and
+# silently keep the old bind — the forward would look alive and never serve.
+# A host-side bind probe catches that before the engine is touched; without
+# python3 the probe is skipped and the engine's own conflict check still
+# guards engine-allocated ports.
+portfwd_host_port_free() {
+    command -v python3 > /dev/null 2>&1 || return 0
+    python3 -c "import socket,sys; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', $1))" > /dev/null 2>&1
+}
+
+portfwd_ls() {
+    local only="${1:-}" sidecar agent state agent_state value pair found=""
+    if [ -n "$only" ]; then
+        only="$(ensure_prefix "$only")"
+        container_exists "$only" || { log_error "Container '${only}' does not exist."; return 1; }
+    fi
+    while IFS= read -r sidecar; do
+        [ -n "$sidecar" ] || continue
+        agent="$(docker container inspect -f '{{ index .Config.Labels "pia-parent" }}' "$sidecar" 2>/dev/null)"
+        [ -n "$only" ] && [ "$agent" != "$only" ] && continue
+        value="$(docker container inspect -f "{{ index .Config.Labels \"${PORTFWD_LABEL}\" }}" "$sidecar" 2>/dev/null)" || true
+        [ -n "$value" ] && [ "$value" != "<no value>" ] || continue
+        found="yes"
+        state="$(docker container inspect -f '{{.State.Status}}' "$sidecar" 2>/dev/null)"
+        agent_state="missing"
+        if container_exists "$agent"; then
+            if container_is_running "$agent"; then agent_state="running"; else agent_state="stopped"; fi
+        fi
+        while IFS= read -r pair; do
+            [ -n "$pair" ] || continue
+            printf '%-30s 127.0.0.1:%-6s -> localhost:%-6s forwarder:%-8s agent:%s\n' \
+                "$agent" "${pair%%:*}" "${pair#*:}" "$state" "$agent_state"
+        done < <(portfwd_decode "$value")
+    done < <(docker ps -a --filter "label=pia-role=portfwd" --format '{{.Names}}' | sort)
+    return 0
+}
+
+cmd_expose() {
+    local name="" spec="" listing=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                echo "Usage: $(basename "$0") expose [NAME] [HOSTPORT:]PORT"
+                echo "       $(basename "$0") expose ls [NAME]"
+                echo ""
+                echo "Forwards a host loopback port to the session's own localhost:PORT —"
+                echo "a dev server started inside the session (or inside its --docker"
+                echo "daemon) becomes reachable at 127.0.0.1:HOSTPORT on the host."
+                echo "HOSTPORT defaults to PORT. The session must be running."
+                echo "'expose ls' lists forwards (all sessions, or just NAME's)."
+                echo "Remove forwards with 'pia unexpose'."
+                exit 0 ;;
+            ls)
+                listing="yes"; shift ;;
+            *)
+                if [ -z "$name" ]; then
+                    name="$1"
+                elif [ -z "$spec" ]; then
+                    spec="$1"
+                fi
+                shift ;;
+        esac
+    done
+
+    if [ -n "$listing" ]; then
+        portfwd_ls "$name"
+        exit 0
+    fi
+
+    if [ -z "$name" ] || [ -z "$spec" ]; then
+        log_error "Usage: $(basename "$0") expose <NAME> [HOSTPORT:]PORT — or 'expose ls [NAME]' to list."
+        exit 1
+    fi
+
+    name="$(ensure_prefix "$name")"
+    if ! container_exists "$name"; then
+        log_error "Container '${name}' does not exist."
+        exit 1
+    fi
+    if ! container_is_running "$name"; then
+        log_error "Container '${name}' is not running — expose needs a running session."
+        exit 1
+    fi
+
+    local parsed
+    parsed="$(portfwd_spec_parse "$spec")" || {
+        log_error "Invalid port spec: '${spec}' — expected PORT or HOSTPORT:PORT (1-65535)."
+        exit 1
+    }
+
+    local list
+    list="$(portfwd_list_get "$name")"
+    if [ -n "$list" ] && printf '%s\n' "$list" | cut -d: -f1 | grep -Fxq "${parsed%%:*}"; then
+        log_error "Host port ${parsed%%:*} is already forwarded for '${name}' — unexpose it first."
+        exit 1
+    fi
+    if ! portfwd_host_port_free "${parsed%%:*}"; then
+        log_error "Host port ${parsed%%:*} is already in use on this machine — nothing was changed."
+        exit 1
+    fi
+
+    if ! portfwd_mux_ensure "$name"; then
+        log_error "Cannot start the forwarder endpoint in '${name}' — port ${PORTFWD_MUX_PORT} is occupied inside the session, or the image predates 'pia expose' (rebuild the image, then 'pia restart ${name#pia-}')."
+        exit 1
+    fi
+
+    if ! portfwd_rebuild "$name" $list "$parsed"; then
+        log_error "Failed to publish 127.0.0.1:${parsed%%:*} — the port is taken on the host, or the forwarder died at once ('docker logs ${name}-fwd'); the previous forwards were left as they were."
+        exit 1
+    fi
+    log_info "Forwarding host 127.0.0.1:${parsed%%:*} -> '${name}' localhost:${parsed#*:}"
+}
+
+cmd_unexpose() {
+    local name="" spec=""
+
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                echo "Usage: $(basename "$0") unexpose NAME ([HOSTPORT:]PORT | all)"
+                echo ""
+                echo "Removes one forward (matched by its host port) or all forwards of a"
+                echo "session. The host port is released; the session itself is untouched."
+                exit 0 ;;
+            *)
+                if [ -z "$name" ]; then
+                    name="$1"
+                elif [ -z "$spec" ]; then
+                    spec="$1"
+                fi
+                shift ;;
+        esac
+    done
+
+    if [ -z "$name" ] || [ -z "$spec" ]; then
+        log_error "Usage: $(basename "$0") unexpose <NAME> ([HOSTPORT:]PORT | all)"
+        exit 1
+    fi
+
+    name="$(ensure_prefix "$name")"
+    if ! container_exists "$name"; then
+        log_error "Container '${name}' does not exist."
+        exit 1
+    fi
+
+    local list
+    list="$(portfwd_list_get "$name")"
+    if [ -z "$list" ]; then
+        log_error "Container '${name}' has no port forwards."
+        exit 1
+    fi
+
+    local new_list="" removed="" pair host
+    if [ "$spec" = "all" ]; then
+        removed="yes"
+    else
+        local parsed
+        parsed="$(portfwd_spec_parse "$spec")" || {
+            log_error "Invalid port spec: '${spec}' — expected PORT, HOSTPORT:PORT or 'all'."
+            exit 1
+        }
+        host="${parsed%%:*}"
+        while IFS= read -r pair; do
+            [ -n "$pair" ] || continue
+            if [ -z "$removed" ] && [ "${pair%%:*}" = "$host" ]; then
+                removed="yes"
+                continue
+            fi
+            new_list="${new_list:+${new_list}$'\n'}${pair}"
+        done <<< "$list"
+        [ -n "$removed" ] || { log_error "No forward on host port ${host} for '${name}'."; exit 1; }
+    fi
+
+    if ! portfwd_rebuild "$name" $new_list; then
+        log_error "Failed to rebuild the forwarder for '${name}' — nothing was changed."
+        exit 1
+    fi
+    if [ -z "$new_list" ]; then
+        log_info "All port forwards of '${name}' removed."
+    else
+        log_info "Forward removed; the remaining forwards were rebuilt."
+    fi
+}
+
 exec_tty_args() {
     if [ -t 0 ] && [ -t 2 ]; then
         echo "-it"
@@ -1111,6 +1530,8 @@ start_session() {
         log_warn "Container '${name}' did not report running — trying to attach anyway."
     fi
 
+    ensure_forwards_established "$name"
+
     local exec_args
     exec_args="$(exec_tty_args)"
     local name_args
@@ -1146,6 +1567,8 @@ attach_session() {
         log_error "Container '${name}' disappeared after starting."
         exit 1
     fi
+
+    ensure_forwards_established "$name"
 
     local exec_args
     exec_args="$(exec_tty_args)"
@@ -1293,6 +1716,7 @@ do_rename() {
     log_cmd "docker rename ${old} ${new}"
     if docker rename "$old" "$new"; then
         log_info "Container renamed to '${new}'."
+        portfwd_follow_rename "$old" "$new"
     else
         log_error "Failed to rename container '${old}' to '${new}'."
         exit 1
@@ -1596,6 +2020,7 @@ cmd_rm() {
     docker rm "$name" > /dev/null 2>&1 || true
 
     remove_dind_siblings "$name"
+    remove_portfwd_siblings "$name"
 
     log_info "Container '${name}' removed."
 }
@@ -1611,8 +2036,8 @@ cmd_ls() {
                 echo "Lists every agent container (running and stopped)."
                 echo ""
                 echo "Options:"
-                echo "  -a, --all   Also show the throwaway 'dind' daemon containers"
-                echo "              (plumbing, hidden by default)"
+                echo "  -a, --all   Also show the throwaway 'dind' daemons and the port-"
+                echo "              forwarding sidecars (plumbing, hidden by default)"
                 echo ""
                 echo "Takes no other arguments. For a single container use:"
                 echo "  docker ps -a --filter name=^pia-<NAME>"
@@ -2901,6 +3326,18 @@ cmd_clean() {
         count=$((count + 1))
     done < <(pia_ps_all --filter "status=exited" --filter "label=pia-role=dind")
 
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        parent="$(docker container inspect -f '{{ index .Config.Labels "pia-parent" }}' "$name" 2>/dev/null)"
+        if [ -n "$parent" ] && container_exists "$parent"; then
+            continue
+        fi
+        log_info "Removing orphaned forwarder '${name}'..."
+        log_cmd "docker rm -f -v ${name}"
+        docker rm -f -v "$name" > /dev/null 2>&1 || true
+        count=$((count + 1))
+    done < <(docker ps -a --filter "label=pia-role=portfwd" --format '{{.Names}}' 2>/dev/null)
+
     if [ $count -eq 0 ]; then
         log_info "No stopped agent containers to remove."
     else
@@ -3386,6 +3823,29 @@ doctor_fix_guard() {
     return $rc
 }
 
+doctor_ports() {
+    local sidecar agent parent want have
+
+    while IFS= read -r sidecar; do
+        [ -n "$sidecar" ] || continue
+        parent="$(docker container inspect -f '{{ index .Config.Labels "pia-parent" }}' "$sidecar" 2>/dev/null)"
+        if [ -z "$parent" ] || ! container_exists "$parent"; then
+            doctor_finding "Forwarder '${sidecar}' has no agent container — 'pia clean' removes it."
+            continue
+        fi
+        if ! container_is_running "$parent"; then
+            doctor_finding "Forwarder '${sidecar}' serves stopped agent '${parent}' — the forwarded host ports refuse until it runs again."
+            continue
+        fi
+        portfwd_mux_alive "$parent" \
+            || doctor_finding "Forwarder endpoint in '${parent}' is not answering — forwarded ports refuse: restart the session."
+        want="$(portfwd_list_get "$parent" | cut -d: -f1 | sort -u)"
+        have="$(docker port "$sidecar" 2>/dev/null | awk '{print $NF}' | cut -d: -f2 | sort -u)"
+        [ "$want" = "$have" ] \
+            || doctor_finding "Forwarder '${sidecar}' publishes [$(echo $have)] but declares [$(echo $want)] — re-run 'pia expose' for '${parent}'."
+    done < <(docker ps -a --filter "label=pia-role=portfwd" --format '{{.Names}}' 2>/dev/null)
+}
+
 cmd_doctor() {
     if ! docker info > /dev/null 2>&1; then
         log_error "Cannot reach the Docker daemon — 'pia doctor' has nothing to report without it."
@@ -3400,6 +3860,7 @@ cmd_doctor() {
             doctor_guard
             doctor_docker_socket
             doctor_runtime
+            doctor_ports
             if [ "$DOCTOR_FINDINGS" -gt 0 ]; then
                 log_error "${DOCTOR_FINDINGS} finding(s) above."
                 exit 1
@@ -3418,8 +3879,11 @@ cmd_doctor() {
                 runtime)
                     log_error "Fix area 'runtime' is report-only: install a sandboxed container runtime, or run untrusted workloads without '--docker'."
                     exit 1 ;;
+                ports)
+                    log_error "Fix area 'ports' is report-only: the repairs are existing commands — 'pia clean' removes orphaned forwarders, starting a stopped session serves its forwards again, and re-running 'pia expose' rebuilds the rest."
+                    exit 1 ;;
                 *)
-                    log_error "Unknown fix area: ${2:-<none>}. Fixable: network, ssh, dind, guard. Report-only: docker-socket, runtime."
+                    log_error "Unknown fix area: ${2:-<none>}. Fixable: network, ssh, dind, guard. Report-only: docker-socket, runtime, ports."
                     exit 1 ;;
             esac ;;
         *)
@@ -3558,6 +4022,10 @@ case "$COMMAND" in
         cmd_unkeep "$@" ;;
     rename)
         cmd_rename "$@" ;;
+    expose)
+        cmd_expose "$@" ;;
+    unexpose)
+        cmd_unexpose "$@" ;;
     doctor)
         cmd_doctor "$@" ;;
     -h|--help|help)

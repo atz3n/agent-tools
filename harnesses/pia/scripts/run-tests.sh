@@ -216,6 +216,32 @@ fi
 # ─── Source test modules ─────────────────────────────────────────────
 
 
+# ─── Port forwarder script unit tests (python3 stdlib unittest) ─────────
+
+if should_run_section "fwd"; then
+    echo ""
+    echo "═══ fwd: portfwd.py unit tests ═══"
+    PORTFWD_TEST="$SCRIPT_DIR/tests/test-portfwd-py.py"
+    if ! command -v python3 > /dev/null 2>&1; then
+        echo -e "  ${RED}FAIL${NC}: python3 not found — portfwd unit tests could not run"
+        TOTAL=$((TOTAL + 1)); FAIL=$((FAIL + 1))
+    else
+        PF_OUTPUT=$(python3 "$PORTFWD_TEST" 2>&1)
+        PF_CODE=$?
+        echo "$PF_OUTPUT" | grep -E '^(OK|FAILED|Ran )' || true
+        PF_RAN=$(echo "$PF_OUTPUT" | sed -n 's/^Ran \([0-9]*\) tests.*/\1/p' | tail -1)
+        if [ "$PF_CODE" -eq 0 ]; then
+            [ -n "$PF_RAN" ] || PF_RAN=1
+            PASS=$((PASS + PF_RAN)); TOTAL=$((TOTAL + PF_RAN))
+        else
+            PF_BAD=$(echo "$PF_OUTPUT" | sed -n 's/^FAILED (.*failures=\([0-9]*\).*/\1/p' | tail -1)
+            PF_RAN=${PF_RAN:-1}; PF_BAD=${PF_BAD:-$PF_RAN}
+            PASS=$((PASS + PF_RAN - PF_BAD)); FAIL=$((FAIL + PF_BAD)); TOTAL=$((TOTAL + PF_RAN))
+            echo "$PF_OUTPUT" | tail -40
+        fi
+    fi
+fi
+
 source "$SCRIPT_DIR/tests/test-commands.sh"
 source "$SCRIPT_DIR/tests/test-functions.sh"
 source "$SCRIPT_DIR/tests/test-env.sh"
@@ -224,6 +250,7 @@ source "$SCRIPT_DIR/tests/test-flag-args.sh"
 source "$SCRIPT_DIR/tests/test-debug-flag.sh"
 source "$SCRIPT_DIR/tests/test-session-trap.sh"
 source "$SCRIPT_DIR/tests/test-docker-modes.sh"
+source "$SCRIPT_DIR/tests/test-portfwd.sh"
 
 # ─── Summary ─────────────────────────────────────────────────────────
 

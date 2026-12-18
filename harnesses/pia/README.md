@@ -4,7 +4,7 @@ Containerized [Pi Coding Agent](https://pi.dev) for isolated, interactive operat
 
 Like talking to an agent in your terminal: several agents run in parallel, each in its own container, with inference through [llm-proxy](../../servers/llm-proxy/) and no provider credentials inside.
 
-[Quick Start](#quick-start) · [Commands](#commands) · [Inference](#inference) · [Service Network](#service-network-pia-network) · [Docker Access](#docker-access) · [Watching a Container](#watching-a-container) · [Behaviour](#behaviour-worth-knowing) · [Testing](#testing)
+[Quick Start](#quick-start) · [Commands](#commands) · [Inference](#inference) · [Service Network](#service-network-pia-network) · [Docker Access](#docker-access) · [Exposing a Dev Server](#exposing-a-dev-server) · [Watching a Container](#watching-a-container) · [Behaviour](#behaviour-worth-knowing) · [Testing](#testing)
 
 ## Quick Start
 
@@ -29,7 +29,7 @@ pia ask "Summarize the TODOs"    # one-shot prompt in an ephemeral container
 | `pia resume` / `pia rs` | Start the most recently stopped container and jump into its last session |
 | `pia stop [NAME]` | Stop a container |
 | `pia remove [NAME]` / `pia rm` | Stop **and remove** — the only command that removes a running one |
-| `pia list` / `pia ls` | List agent containers (`-a` also shows the throwaway `NAME-dind` daemons) |
+| `pia list` / `pia ls` | List agent containers (`-a` also shows the throwaway `NAME-dind` daemons and the forwarding sidecars) |
 | `pia clean` | Remove all stopped containers; never removes kept (`pia-keep-*`) ones |
 | `pia exec [NAME] [CMD]` | Run a command in a running container (no CMD → interactive shell) |
 | `pia sh [NAME]` / `pia shell` | Interactive bash in a running container |
@@ -38,9 +38,12 @@ pia ask "Summarize the TODOs"    # one-shot prompt in an ephemeral container
 | `pia dindlog [NAME]` | Nested-container guard refusals of a `--docker` session's daemon |
 | `pia keep [NAME] [SUFFIX]` / `pia unkeep [NAME]` | Protect a container from `pia clean` (rename to `pia-keep-*`) / undo it |
 | `pia rename [NAME] [NEW]` | Rename a running or stopped container |
-| `pia doctor` | Report what is wrong with the setup (network, host exposure, ssh forwards, throwaway daemons, guard policy, docker socket, sandboxed runtime); changes nothing, exits non-zero on a finding |
+| `pia expose [NAME] [HOSTPORT:]PORT` | Forward the host loopback port to the session's own `localhost:PORT` — see [Exposing a Dev Server](#exposing-a-dev-server) |
+| `pia expose ls [NAME]` | List port forwards (all sessions, or one) |
+| `pia unexpose NAME ([HOSTPORT:]PORT \| all)` | Release one or all of a session's forwarded host ports |
+| `pia doctor` | Report what is wrong with the setup (network, host exposure, ssh forwards, throwaway daemons, guard policy, docker socket, sandboxed runtime, port forwards); changes nothing, exits non-zero on a finding |
 | `pia doctor fix network` | Rebuild `pia-network` on the configured subnet, moving its containers — nothing stopped or removed |
-| `pia doctor fix ssh\|dind\|guard` | Repair the sessions the named area reports — every repair prints what it destroys before touching anything; `docker-socket` and `runtime` are report-only |
+| `pia doctor fix ssh\|dind\|guard` | Repair the sessions the named area reports — every repair prints what it destroys before touching anything; `docker-socket`, `runtime` and `ports` are report-only |
 
 Options of `pia run` / `create` / `restart`, placeable before or after the name:
 
@@ -95,6 +98,24 @@ pia run myproj -m /path/to/project --docker-mount        # bind mounts resolve
 docker exec pia-myproj-dind cat /var/log/pia-dind-guard.log   # guard refusals
 ```
 
+## Exposing a Dev Server
+
+Docker cannot add a published port to a running container, and `pia` publishes nothing — so a dev server started *inside* a session had no host face. `pia expose` opens one: the session's own `localhost:PORT` becomes reachable at `127.0.0.1:HOSTPORT` on the host, in every Docker access mode, without recreating the session.
+
+```bash
+pia run myproj -m .            # agent starts a dev server on localhost:3000 (any bind)
+pia expose myproj 3000         # host: curl 127.0.0.1:3000 → the server
+pia expose myproj 8080:3000    # ... or under a different host port
+pia expose ls                  # what is forwarded, and is it alive
+pia unexpose myproj 3000       # release the host port
+```
+
+- Works for servers the agent runs itself **and** for nested containers' published ports in a `--docker` session — one semantics, `localhost` in the session, because the forwarder runs inside the session's namespace. The nested-container fence is never touched.
+- Loopback-only: exposed ports bind `127.0.0.1` on the host, never the LAN.
+- Forwards survive `stop`/`start` (the host port stays allocated, refusing while the session is down), `restart` — including a recreate — and `rename`/`keep`; `pia rm` removes them with the session, `pia clean` sweeps orphans, and `pia doctor`'s `ports` area names whatever is out of order.
+- Rebuilding the forwarder on `expose`/`unexpose` briefly drops the session's *other* forwarded connections — accepted for a dev harness.
+- Two hops, internals, handshake contract and the fence reasoning: [docs/port-forwarding.md](docs/port-forwarding.md).
+
 ## Watching a Container
 
 `pia monitor` answers *where are its requests going and what is it costing* while you watch; `pia urls` answers *what has it called since it was created*. Both are passive `tshark` captures inside the container, and neither writes anything to disk.
@@ -121,6 +142,7 @@ pia urls myproj --all        # every logged request instead of the aggregate
 - Every pi session and shell gets `PIA_CONTAINER_NAME`, resolved at exec time, so it survives `rename`/`keep`/`unkeep` (a rename *during* a session shows up in the next one). It overrides a creation-time `-e PIA_CONTAINER_NAME`, and pi's footer shows it.
 - pi's footer also shows the container's **active run flags** beside the name — `pia-proj · mount ssh docker-host`. `PIA_CONTAINER_FLAGS` is derived at exec time from live Docker state (not from launch labels, so even containers created by an older `pia` report their real flags), in the canonical order `mount ssh docker docker-mount docker-host`; comma-separated in the variable, spaces in the footer, absent entirely when no flag is active. Like the name it is snapshotted when the session starts (`pia restart` changes show in the next session) and overrides a creation-time `-e PIA_CONTAINER_FLAGS`. `--docker-mount` reads as `docker` after a `pia rename` — the dind sibling's parent label keeps the old name.
 - Sessions live inside the container: deleting the container deletes the session.
+- `pia expose` needs a running session (like `pia exec`); the host port is checked before anything is created, and a failed rebuild rolls the forwards back to what they were. The in-session forwarder endpoint is a process the agent itself could kill — `expose ls` and `pia doctor` report it, nothing tries to prevent it.
 
 ## Testing
 
@@ -136,6 +158,7 @@ Test containers (`pia-test-*`) are cleaned up when the runner exits, even on fai
 ## Documentation
 
 - [docs/docker.md](docs/docker.md) — how pia uses Docker: agent container, dind lifecycle, nested-container guard, threat model, configuration, troubleshooting
+- [docs/port-forwarding.md](docs/port-forwarding.md) — `pia expose` internals: the two-hop chain, the handshake, why the fence never sees the traffic
 - [docs/network.md](docs/network.md) — `pia-network` reasoning, cut-over, rootless verification checklist
 - [docs/monitor.md](docs/monitor.md) — monitor/urls internals and measurements
 - [../../servers/llm-proxy/README.md](../../servers/llm-proxy/README.md) — the inference proxy

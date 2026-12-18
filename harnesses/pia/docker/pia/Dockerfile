@@ -104,6 +104,12 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 COPY harnesses/pia/docker/pia/monitor-inside.sh /usr/local/bin/pia-monitor
 RUN chmod +x /usr/local/bin/pia-monitor
 
+# Port forwarder used by 'pia expose' — the same script serves both hops: the
+# in-namespace multiplexer (docker exec) and the published sidecar (docker run
+# --entrypoint python3). 'pia' passes the path to python3 explicitly, so the
+# executable bit is not load-bearing.
+COPY harnesses/pia/docker/pia/portfwd.py /usr/local/bin/pia-portfwd
+
 # Create workspace directory
 WORKDIR /workspace
 
