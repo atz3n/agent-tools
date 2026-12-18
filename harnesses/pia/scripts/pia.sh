@@ -605,16 +605,42 @@ publish_args() {
         "${PORT_LABEL}=$(printf '%s' "$PUBLISH_SPECS" | tr '\n' "$PORT_LABEL_SEP")"
 }
 
-# A publish is the one create-time argument that can fail for a reason the
-# engine's own message buries under "failed to create container".
-warn_publish_conflict() {
-    [ -n "${PUBLISH_SPECS:-}" ] || return 0
+# Renders the wanted host ports ("127.0.0.1:H ...") from HOSTPORT:PORT lines on stdin.
+publish_ports_list() {
     local pair out=""
     while IFS= read -r pair; do
         [ -n "$pair" ] || continue
         out="${out:+$out }127.0.0.1:${pair%%:*}"
-    done <<< "$PUBLISH_SPECS"
+    done
+    printf '%s\n' "$out"
+}
+
+# A publish is the one create-time argument that can fail for a reason the
+# engine's own message buries under "failed to create container".
+warn_publish_conflict() {
+    [ -n "${PUBLISH_SPECS:-}" ] || return 0
+    local out
+    out="$(printf '%s\n' "$PUBLISH_SPECS" | publish_ports_list)"
+    [ -n "$out" ] || return 0
     log_error "This container publishes ${out} — a host port already in use fails the create."
+}
+
+# The engine allocates host ports at start, not at create, so a container made
+# by 'pia create' meets a held port here instead — named from the stamped set.
+warn_start_conflict() {
+    local out
+    out="$(container_ports "$1" | publish_ports_list)"
+    [ -n "$out" ] || return 0
+    log_error "This container publishes ${out} — a host port already in use fails the start."
+}
+
+# A failed recreate must not be the moment the pi conversation dies: the
+# snapshot is the only copy once the old container is gone, so it is kept and
+# named instead of deleted.
+keep_session_snapshot() {
+    [ -n "${1:-}" ] || return 0
+    log_warn "The saved pi session is kept at '${1}' — once the cause is fixed, restore it into the session:"
+    log_warn "  docker cp '${1}/sessions/.' ${2}:${PI_SESSIONS_DIR}/"
 }
 
 build_docker_args() {
@@ -1036,6 +1062,7 @@ start_dind_sibling() {
 
     log_cmd "docker run -d ${args[*]}"
     if ! docker run -d "${args[@]}" > /dev/null; then
+        docker rm -f "$dind" > /dev/null 2>&1 || true
         log_error "Failed to create daemon container '${dind}'."
         warn_publish_conflict
         return 1
@@ -1254,8 +1281,10 @@ attach_session() {
     local name="$1"
 
     log_cmd "docker start ${name}"
-    if ! docker start "$name" > /dev/null 2>&1; then
-        log_error "Failed to start container '${name}'."
+    local start_err=""
+    if ! start_err="$(docker start "$name" 2>&1)"; then
+        log_error "Failed to start container '${name}': ${start_err}"
+        warn_start_conflict "$name"
         exit 1
     fi
 
@@ -1638,6 +1667,7 @@ cmd_run() {
     local docker_cmd="docker run -d ${docker_args[*]}"
     log_cmd "$docker_cmd"
     if ! docker run -d "${docker_args[@]}" > /dev/null; then
+        docker rm -f "$name" > /dev/null 2>&1 || true
         if dind_mode_active; then remove_dind_siblings "$name"; fi
         log_error "Failed to create container '${name}'."
         warn_publish_conflict
@@ -1844,18 +1874,18 @@ recreate_container() {
         if [ -z "$SSH_FLAG" ]; then SSH_FLAG="$cur_ssh"; fi
         if [ -z "$DOCKER_MODE" ] && [ -n "$cur_mode" ]; then
             DOCKER_MODE="$cur_mode"
-            validate_docker_request || { [ -n "$session_tmp" ] && rm -rf "$session_tmp"; return 1; }
+            validate_docker_request || { keep_session_snapshot "$session_tmp" "$name"; return 1; }
         fi
     fi
     if [ -z "${ENV_SPECS:-}" ] && [ -n "$cur_user_env" ]; then ENV_SPECS="$cur_user_env"; fi
     if [ -z "${PUBLISH_SPECS:-}" ] && [ -n "$cur_ports" ]; then PUBLISH_SPECS="$cur_ports"; fi
 
     if ! prepare_agent_network; then
-        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
+        keep_session_snapshot "$session_tmp" "$name"
         return 1
     fi
     if ! prepare_dind_daemon "$name"; then
-        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
+        keep_session_snapshot "$session_tmp" "$name"
         return 1
     fi
 
@@ -1869,11 +1899,12 @@ recreate_container() {
     local docker_cmd="docker run -d ${docker_args[*]}"
     log_cmd "$docker_cmd"
     if ! docker run -d "${docker_args[@]}" > /dev/null; then
-        if [ -n "$session_tmp" ]; then rm -rf "$session_tmp"; fi
+        docker rm -f "$name" > /dev/null 2>&1 || true
         if dind_mode_active; then remove_dind_siblings "$name"; fi
         log_error "Failed to create container '${name}'."
         warn_publish_conflict
         log_error "Make sure the image '${IMAGE_NAME}' exists. Run './scripts/build-docker.sh' first."
+        keep_session_snapshot "$session_tmp" "$name"
         return 1
     fi
 
@@ -2954,17 +2985,20 @@ cmd_ask() {
         done < <(build_docker_args "$name")
         log_cmd "docker run -d ${docker_args[*]}"
         if ! docker run -d "${docker_args[@]}" > /dev/null; then
+            docker rm -f "$name" > /dev/null 2>&1 || true
             if dind_mode_active; then remove_dind_siblings "$name"; fi
             log_error "Failed to create container '${name}'."
-        warn_publish_conflict
+            warn_publish_conflict
             exit 1
         fi
         wait_running "$name" || log_warn "Container '${name}' did not report running — trying anyway."
     elif ! container_is_running "$name"; then
         log_info "Starting stopped container '${name}'..."
         log_cmd "docker start ${name}"
-        if ! docker start "$name" > /dev/null 2>&1; then
-            log_error "Failed to start container '${name}'."
+        local start_err=""
+        if ! start_err="$(docker start "$name" 2>&1)"; then
+            log_error "Failed to start container '${name}': ${start_err}"
+            warn_start_conflict "$name"
             exit 1
         fi
         started_by_us="yes"

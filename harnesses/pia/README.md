@@ -109,7 +109,7 @@ pia restart myproj -p 3000 -p 8081   # a changed set recreates; an omitted -p ke
 Two facts explain every rule below, and both were measured rather than assumed:
 
 - **A publish is frozen at container creation.** Docker cannot add one to a running container, so `pia` recreates when the set changes — which costs the container's writable layer (the pi session and the `-m` workspace survive; `restart` saves and restores the session).
-- **A publish dials the container's interface address, never its loopback.** A server bound to `127.0.0.1` inside the session is not reachable through a publish — it gets a connection refusal. Bind `0.0.0.0`: `npm run dev -- --host`, `flask --host 0.0.0.0 run`, `uvicorn main:app --host 0.0.0.0`, `rails s -b 0.0.0.0`, `python -m http.server 3000 --bind 0.0.0.0`. Nothing about the host face widens: it stays `127.0.0.1:<port>`, so the port is reachable by local processes on your machine and by containers on `pia-network`, never by the LAN.
+- **A publish dials the container's interface address, never its loopback.** A server bound to `127.0.0.1` inside the session is not reachable through a publish — it gets a connection refusal. Bind `0.0.0.0`: `npm run dev -- --host`, `flask --host 0.0.0.0 run`, `uvicorn main:app --host 0.0.0.0`, `rails s -b 0.0.0.0`, `python -m http.server 3000 --bind 0.0.0.0`. Nothing about the host face widens: it stays `127.0.0.1:<port>`, so the port is reachable by local processes on your machine and never by the LAN — containers on `pia-network` reach the server by container name, not through the publish.
 
 | Mode | Where the publishes are stamped | Cost of changing the set |
 |------|--------------------------------|--------------------------|
@@ -118,7 +118,7 @@ Two facts explain every rule below, and both were measured rather than assumed:
 
 In `--docker` sessions the same rule reaches the nested tier: a nested container's published port is served inside the shared namespace, so publishing that same port with `-p` makes it reachable from the host. A nested port that was never published is not — there is no container-IP target. `pia ask` takes no `-p`: an ephemeral ask is removed the moment the prompt ends.
 
-A host port already in use fails the create, and the error names the ports this container wanted. pi's footer shows what a session holds open — `pia-proj • mount ssh • :3000 :8081` — so the ports are visible from inside the session, not only from `docker port`.
+A host port already in use fails the session, and the error names the ports the container wanted; the engine allocates host ports at **start**, not at create, so `pia run`/`pia restart` fail immediately and a `pia create`d container meets the same named error at its first start. pi's footer shows what a session holds open — `pia-proj • mount ssh • :3000 :8081` — so the ports are visible from inside the session, not only from `docker port`.
 
 ## Watching a Container
 
