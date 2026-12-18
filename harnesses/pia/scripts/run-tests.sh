@@ -73,7 +73,36 @@ assert_stderr_contains() {
     fi
 }
 
-CAPTURE_TIMEOUT=3
+# ─── Bounded runs ────────────────────────────────────────────────────
+# BSD/macOS hosts ship no timeout(1); every call the suite makes is bounded.
+install_timeout_shim() {
+    unset -f timeout 2>/dev/null || true
+    if type -P timeout > /dev/null 2>&1; then
+        return 0
+    fi
+    if type -P gtimeout > /dev/null 2>&1; then
+        timeout() { gtimeout "$@"; }
+        return 0
+    fi
+    # Not run_bounded: it resolves 'timeout' by name, and finds this function.
+    timeout() {
+        local secs="$1"
+        shift
+        "$@" &
+        local pid=$! rc=0
+        ( sleep "$secs" && kill "$pid" 2>/dev/null ) > /dev/null 2>&1 &
+        local watchdog=$!
+        wait "$pid" || rc=$?
+        kill "$watchdog" 2>/dev/null || true
+        wait "$watchdog" 2>/dev/null || true
+        return $rc
+    }
+}
+install_timeout_shim
+
+# Some captured commands do real Docker work (create, start, session bring-up);
+# the bound has to clear the slowest of them on a slow engine.
+CAPTURE_TIMEOUT=15
 capture_output() {
     local tmpout
     tmpout=$(mktemp)
@@ -81,8 +110,8 @@ capture_output() {
     CAPTURED_EXIT=$?
     CAPTURED_OUTPUT=$(cat "$tmpout")
     rm -f "$tmpout"
-    if [ "$CAPTURED_EXIT" -eq 124 ]; then
-        echo -e "  ${YELLOW}TIMEOUT${NC}: Command exceeded ${CAPTURE_TIMEOUT}s" >&2
+    if [ "$CAPTURED_EXIT" -eq 124 ] || [ "$CAPTURED_EXIT" -eq 143 ]; then
+        echo -e "  ${YELLOW}TIMEOUT${NC}: 'pia $*' exceeded ${CAPTURE_TIMEOUT}s" >&2
     fi
 }
 
@@ -179,7 +208,7 @@ if should_run_section "extensions"; then
         TOTAL=$((TOTAL + UNIT_PASS + UNIT_FAIL))
         if [ "$UNIT_FAIL" -gt 0 ]; then
             echo ""
-            echo "$UNIT_OUTPUT" | sed -n '/failing tests:/,$p' | head -80
+            echo "$UNIT_OUTPUT" | tail -40
         fi
     fi
 fi
