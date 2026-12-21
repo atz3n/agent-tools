@@ -4,7 +4,7 @@ Containerized [Pi Coding Agent](https://pi.dev) for isolated, interactive operat
 
 Like talking to an agent in your terminal: several agents run in parallel, each in its own container, with inference through [llm-proxy](../../servers/llm-proxy/) and no provider credentials inside.
 
-[Quick Start](#quick-start) · [Commands](#commands) · [Inference](#inference) · [Service Network](#service-network-pia-network) · [Docker Access](#docker-access) · [Watching a Container](#watching-a-container) · [Behaviour](#behaviour-worth-knowing) · [Testing](#testing)
+[Quick Start](#quick-start) · [Commands](#commands) · [Inference](#inference) · [Service Network](#service-network-pia-network) · [Docker Access](#docker-access) · [Exposing a Port](#exposing-a-port) · [Watching a Container](#watching-a-container) · [Behaviour](#behaviour-worth-knowing) · [Testing](#testing)
 
 ## Quick Start
 
@@ -48,6 +48,7 @@ Options of `pia run` / `create` / `restart`, placeable before or after the name:
 |--------|-------------|
 | `-m, --mount <dir>` | Mount `<dir>` at `/workspace` |
 | `-e, --env <spec>` | Set an env var (repeatable): `NAME=VALUE`, or bare `NAME` to forward the host's value. `pia restart` carries specs over — unchanged resumes, changed recreates with the new value, omitted keeps the container's current one |
+| `-p, --publish <[HOSTPORT:]PORT>` | Publish the container's `PORT` on the **host loopback** (repeatable; `HOSTPORT` defaults to `PORT`). The server inside must bind `0.0.0.0`. Fixed at creation — a changed set recreates, an omitted set carries over (see [Exposing a Port](#exposing-a-port)) |
 | `-s, --ssh` | Forward the host SSH agent socket. `pia` verifies an agent actually *answers* it before promising SSH — see [SSH agent forwarding](docs/docker.md#ssh-agent-forwarding-is-a-mount-not-a-tunnel) |
 | `--docker` | Private throwaway Docker daemon per session (see [Docker Access](#docker-access)) |
 | `--docker-mount` | `--docker` plus the `-m` workspace mounted into the daemon at the same path, so nested bind mounts and compose configs resolve (requires `-m`) |
@@ -95,6 +96,30 @@ pia run myproj -m /path/to/project --docker-mount        # bind mounts resolve
 docker exec pia-myproj-dind cat /var/log/pia-dind-guard.log   # guard refusals
 ```
 
+## Exposing a Port
+
+A session publishes nothing on the host by default, so a dev server started inside one has no host face. `-p` publishes it — Docker-style, decided at creation:
+
+```bash
+pia run myproj -m . -p 3000          # host curl 127.0.0.1:3000 → the session's server
+pia run myproj -m . -p 8080:3000     # ... under a different host port
+pia restart myproj -p 3000 -p 8081   # a changed set recreates; an omitted -p keeps the current set
+```
+
+Two facts explain every rule below, and both were measured rather than assumed:
+
+- **A publish is frozen at container creation.** Docker cannot add one to a running container, so `pia` recreates when the set changes — which costs the container's writable layer (the pi session and the `-m` workspace survive; `restart` saves and restores the session).
+- **A publish dials the container's interface address, never its loopback.** A server bound to `127.0.0.1` inside the session is not reachable through a publish — it gets a connection refusal. Bind `0.0.0.0`: `npm run dev -- --host`, `flask --host 0.0.0.0 run`, `uvicorn main:app --host 0.0.0.0`, `rails s -b 0.0.0.0`, `python -m http.server 3000 --bind 0.0.0.0`. Nothing about the host face widens: it stays `127.0.0.1:<port>`, so the port is reachable by local processes on your machine and never by the LAN — containers on `pia-network` reach the server by container name, not through the publish.
+
+| Mode | Where the publishes are stamped | Cost of changing the set |
+|------|--------------------------------|--------------------------|
+| no `--docker`, `--docker-host` | the agent container | recreate the session |
+| `--docker`, `--docker-mount` | the `NAME-dind` daemon, because a port belongs to a **network namespace** and the agent only borrows that one — the engine refuses `-p` on a borrowed namespace outright | recreate the daemon: running nested containers stop, images and volumes survive (daemon storage is a named volume) |
+
+In `--docker` sessions the same rule reaches the nested tier: a nested container's published port is served inside the shared namespace, so publishing that same port with `-p` makes it reachable from the host. A nested port that was never published is not — there is no container-IP target. `pia ask` takes no `-p`: an ephemeral ask is removed the moment the prompt ends.
+
+A host port already in use fails the session, and the error names the ports the container wanted; the engine allocates host ports at **start**, not at create, so `pia run`/`pia restart` fail immediately and a `pia create`d container meets the same named error at its first start. pi's footer shows what a session holds open — `pia-proj • mount ssh • :3000 :8081` — so the ports are visible from inside the session, not only from `docker port`.
+
 ## Watching a Container
 
 `pia monitor` answers *where are its requests going and what is it costing* while you watch; `pia urls` answers *what has it called since it was created*. Both are passive `tshark` captures inside the container, and neither writes anything to disk.
@@ -120,6 +145,7 @@ pia urls myproj --all        # every logged request instead of the aggregate
 - **`--ssh` forwards a socket file, and a socket file outlives its agent.** If the host agent restarts, the container keeps the dead one and nothing inside can repair it; `pia` therefore knocks (`ssh-add -l`, time-bounded) at creation and before every session, and `pia restart NAME --ssh` re-binds the forward.
 - Every pi session and shell gets `PIA_CONTAINER_NAME`, resolved at exec time, so it survives `rename`/`keep`/`unkeep` (a rename *during* a session shows up in the next one). It overrides a creation-time `-e PIA_CONTAINER_NAME`, and pi's footer shows it.
 - pi's footer also shows the container's **active run flags** beside the name — `pia-proj · mount ssh docker-host`. `PIA_CONTAINER_FLAGS` is derived at exec time from live Docker state (not from launch labels, so even containers created by an older `pia` report their real flags), in the canonical order `mount ssh docker docker-mount docker-host`; comma-separated in the variable, spaces in the footer, absent entirely when no flag is active. Like the name it is snapshotted when the session starts (`pia restart` changes show in the next session) and overrides a creation-time `-e PIA_CONTAINER_FLAGS`. `--docker-mount` reads as `docker` after a `pia rename` — the dind sibling's parent label keeps the old name.
+- The footer's third segment is the session's **published host ports** — `pia-proj • mount ssh • :3000 :8081`. `PIA_CONTAINER_PORTS` is derived at exec time from whichever container carries them (the `NAME-dind` daemon in `--docker` sessions, read off the container's own state rather than the command line), and is absent entirely when nothing is published.
 - Sessions live inside the container: deleting the container deletes the session.
 
 ## Testing

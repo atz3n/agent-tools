@@ -63,6 +63,7 @@ eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^apply_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^start_dind_sibling()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^publish_args/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 
 # --- SECTION: general (parsing) — always runs -------------------------------

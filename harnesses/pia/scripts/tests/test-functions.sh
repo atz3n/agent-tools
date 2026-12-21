@@ -372,6 +372,7 @@ eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^dind_mode_active()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^publish_args/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 
 MOUNT_DIR="" SSH_FLAG=""
@@ -1568,6 +1569,22 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+# --- timeout: what every other section bounds its calls with ---
+
+start=$(date +%s)
+timeout 1 sleep 20 >/dev/null 2>&1
+rc=$?
+elapsed=$(( $(date +%s) - start ))
+if [ "$rc" -ne 0 ] && [ "$elapsed" -le 5 ]; then
+    TOTAL=$((TOTAL + 1))
+    echo -e "  ${GREEN}PASS${NC}: 'timeout' bounds a hanging command on this host (rc=$rc after ${elapsed}s)"
+    PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1))
+    echo -e "  ${RED}FAIL${NC}: 'timeout' must bound a hanging command (rc=$rc after ${elapsed}s)"
+    FAIL=$((FAIL + 1))
+fi
+
 # --- ssh_agent_alive: the knock, not the door ---
 
 ssh_probe_dead() {
@@ -1727,6 +1744,7 @@ else
     FAIL=$((FAIL + 1))
 fi
 unset -f docker timeout gtimeout
+install_timeout_shim
 unset -f container_is_running
 eval "$(sed -n '/^container_is_running/,/^}/p' "$AGENTS")"
 
@@ -1785,6 +1803,7 @@ fi
 # --- build_docker_args mounts the socket AND says when nobody is behind it ---
 
 eval "$(sed -n '/^build_docker_args/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^publish_args/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^validate_mount_dir()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^project_labels/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^config_hash/,/^}/p' "$AGENTS")"

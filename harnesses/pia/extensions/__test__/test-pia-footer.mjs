@@ -14,6 +14,7 @@ import { afterEach, test } from "node:test";
 const EXTENSION_URL = new URL("../pia-footer.ts", import.meta.url).href;
 const NAME_ENV = "PIA_CONTAINER_NAME";
 const FLAGS_ENV = "PIA_CONTAINER_FLAGS";
+const PORTS_ENV = "PIA_CONTAINER_PORTS";
 
 function stubPi() {
 	const handlers = {};
@@ -47,7 +48,13 @@ async function load() {
 afterEach(() => {
 	delete process.env[NAME_ENV];
 	delete process.env[FLAGS_ENV];
+	delete process.env[PORTS_ENV];
 });
+
+// the suite is often run from inside a live pia session, which exports both
+delete process.env[NAME_ENV];
+delete process.env[FLAGS_ENV];
+delete process.env[PORTS_ENV];
 
 test("sets the footer status to the container name", async () => {
 	process.env[NAME_ENV] = "pia-my-project";
@@ -117,5 +124,35 @@ test("empty or whitespace flags leave the name-only footer untouched", async () 
 		const { ctx, calls } = stubCtx();
 		await session_start({}, ctx);
 		assert.deepEqual(calls, [["pia", "<dim>pia-my-project</dim>"]], `flags '${value}' should render name-only`);
+	}
+});
+
+test("renders the published ports after the flags, each with a colon", async () => {
+	process.env[NAME_ENV] = "pia-x";
+	process.env[FLAGS_ENV] = "mount";
+	process.env[PORTS_ENV] = "3000,8081";
+	const session_start = await load();
+	const { ctx, calls } = stubCtx();
+	await session_start({}, ctx);
+	assert.deepEqual(calls, [["pia", "<dim>pia-x • mount • :3000 :8081</dim>"]]);
+});
+
+test("shows ports alone when name and flags are absent", async () => {
+	process.env[PORTS_ENV] = "3000";
+	const session_start = await load();
+	const { ctx, calls } = stubCtx();
+	await session_start({}, ctx);
+	assert.deepEqual(calls, [["pia", "<dim>:3000</dim>"]]);
+});
+
+test("empty or whitespace ports leave the footer untouched", async () => {
+	process.env[NAME_ENV] = "pia-x";
+	process.env[FLAGS_ENV] = "ssh";
+	const session_start = await load();
+	for (const value of ["", "   ", ",", " , "]) {
+		process.env[PORTS_ENV] = value;
+		const { ctx, calls } = stubCtx();
+		await session_start({}, ctx);
+		assert.deepEqual(calls, [["pia", "<dim>pia-x • ssh</dim>"]], `ports '${value}' should add nothing`);
 	}
 });
