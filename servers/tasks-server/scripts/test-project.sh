@@ -48,7 +48,7 @@ FAILED=false
 echo "[INFO] Testing ${PROJECT_NAME}..."
 
 if ! python3 -c "import cryptography" 2>/dev/null; then
-  echo "[ERROR] Missing dependency 'cryptography'. Run: pip install -r requirements.txt"
+  echo "[ERROR] Missing dependency 'cryptography'. Install pyproject.toml dependencies: pip install cryptography==51.0.1"
   exit 1
 fi
 

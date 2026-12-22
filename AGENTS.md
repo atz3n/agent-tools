@@ -9,7 +9,7 @@ The catalog — every service, its port, what it does, and the skills and templa
 ## Conventions
 
 - Stdlib-only for servers. Sole exception: tasks-server pins `cryptography` for agent-token
-  sealing (user directive 2026-12-22, features/tasks-server-auth.md D1) — see its `requirements.txt`.
+  sealing (user directive 2026-12-22, features/tasks-server-auth.md D1) — declared in its `pyproject.toml`.
 - KISS, DRY, YAGNI — prefer the smallest elegant solution; no speculative abstractions, no unused knobs.
 - The smallest change is chosen by a ladder, top rung first: does it need to exist at all → does
   something here already do it → the stdlib or the platform → a dependency already installed → one
@@ -79,7 +79,7 @@ All five services use a package-based structure (`github_proxy/`, `odoo_proxy/`,
 
 - **Package-based structure**: each proxy is a Python package with `config.py` (configuration and logging), `whitelist.py` (endpoint patterns — for llm-proxy a per-route table: prefix → upstream + method/path whitelist), and `server.py` (HTTP handler), plus per-service modules: odoo-proxy's `session.py`, tasks-server's `storage.py` and `auth.py` (hashed token store and project scopes), thunderbird-proxy's `bridge.py` (the in-memory command queue bridging agent requests to the add-on).
 - **No external dependencies**: all code uses only the Python stdlib — except tasks-server's
-  `auth.py` sealing, which uses the pinned `cryptography` (see `requirements.txt`).
+  `auth.py` sealing, which uses the pinned `cryptography` (see its `pyproject.toml`).
 - **Endpoint whitelisting**: all services match paths against compiled regexes; a non-matching path returns 404 with a uniform `{"error": "..."}` body, and a whitelisted path reached with a method it does not serve returns 405. Which methods each service implements, and where it deviates from those two defaults (a path/method pair it answers 404 for, a method with no handler at all, CORS preflights), is documented per service in its `README.md`.
 - **Configuration via env vars**: `PORT` and `BIND_HOST` on all five, plus per-service vars listed in each server's `README.md`. Credentials are loaded from `secrets/` files by the Docker scripts and passed as env vars.
 - **Graceful shutdown**: all servers register SIGTERM/SIGINT handlers; the handler dispatches `server.shutdown()` to a short-lived background thread (calling it on the signal handler's own thread deadlocks against `serve_forever()`), and all five run `ThreadingHTTPServer` with `daemon_threads` so concurrent clients never head-of-line-block and in-flight requests can't block shutdown.

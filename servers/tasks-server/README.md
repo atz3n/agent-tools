@@ -142,7 +142,7 @@ The login form does not submit when the password field is empty.
 ## Testing
 
 ```bash
-pip install -r requirements.txt             # cryptography - the one dependency (sealing)
+pip install cryptography==51.0.1              # the one dependency (sealing) - declared in pyproject.toml
 python3 -m unittest tests.test_server -v    # or ./scripts/test-project.sh
 python3 -m unittest tests.test_auth -v      # auth store, hot reload, scopes
 ```

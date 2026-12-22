@@ -3,7 +3,7 @@ name = "tasks-server"
 version = "0.1.0"
 description = "REST API for managing tasks stored as markdown files with YAML frontmatter"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = ["cryptography==51.0.1"]
 
 [project.optional-dependencies]
 dev = ["pytest", "coverage"]
