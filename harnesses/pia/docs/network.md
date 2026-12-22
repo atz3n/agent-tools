@@ -7,8 +7,8 @@ the one host topology the automated suite cannot reach.
 | Fact | Value |
 |---|---|
 | Network name | `pia-network` — fixed, not configurable: it is the contract between the compose projects, the image and the skills |
-| Subnet | `10.197.0.0/16`, override with `PIA_NETWORK_SUBNET` (read by `pia` and by every `run-docker.sh`) |
-| Who creates it | every `servers/*/scripts/run-docker.sh` and `pia` itself, before anything is created on it; compose declares it `external: true` so no compose project ever removes it |
+| Subnet | `10.197.0.0/16`, override with `PIA_NETWORK_SUBNET` (read by `pia`; service scripts only quote it in the command they suggest) |
+| Who creates it | `pia init` owns the lifecycle; `pia run`/`create` keep an implicit ensure. The `servers/*/scripts/run-docker.sh` scripts only assert it — never `docker network create`: inside a `--docker` session that create lands on the nested daemon, whose bridge appears beside the agent's own route in the shared namespace and can take the agent's address. A missing network makes them exit non-zero with the exact `docker network create --subnet <subnet> pia-network` one-liner for pia-less hosts. Compose declares the network `external: true`, so no compose project ever removes it |
 | Why the subnet is declared | nested `dockerd` claims `172.17`/`172.18` inside a `--docker` daemon's namespace; a network on those ranges would be shadowed there and the nested fence (a CIDR match) would silently stop matching |
 | Address of a service | its compose `container_name` (`gh-proxy`, `odoo-proxy`, `tasks-server`, `llm-proxy`, `thunderbird-proxy`) — renaming one breaks every agent that resolves it |
 
@@ -17,6 +17,11 @@ names resolve on any subnet, but the fence is only meaningful on the declared
 one. `pia doctor fix network` rebuilds it in place — members are disconnected,
 the network recreated, the same members reconnected, fences re-applied — with no
 container stopped or recreated.
+
+A nested daemon that already holds a network overlapping the outer prefix (a
+legacy script run, a manual create) is reported — by `pia doctor` and on every
+session touch (`exec`/`sh`/`run`/`resume`) — naming the nested `docker network
+rm` that removes it; nothing is auto-removed.
 
 ## Cut-over (one time per host)
 

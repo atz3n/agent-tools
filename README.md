@@ -94,6 +94,9 @@ the same services by name on the shared `pia-network`: `http://gh-proxy:8086`,
 `http://thunderbird-proxy:8090`.
 
 ```bash
+# once per host — the shared pia-network every service joins:
+pia init
+
 # github-proxy — needs a PAT in secrets/ first:
 #   echo "ghp_..." > secrets/github-personal-access-token.txt
 cd servers/github-proxy && ./scripts/build-docker.sh && ./scripts/run-docker.sh

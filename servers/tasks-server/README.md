@@ -16,7 +16,7 @@ curl -s http://localhost:8088/unknown                      # 404, not whiteliste
 
 The web UI is at `http://localhost:8088/ui` — a single-file frontend (`ui/index.html`) for listing, filtering, editing and creating tasks (`Ctrl+K` search, `Ctrl+N` new, `Esc` close). With auth enabled the UI prompts for a Bearer token (key icon, top right); the token is kept in browser `localStorage` only.
 
-Host face `http://localhost:8088`; a container dials `http://tasks-server:8088` on the shared `pia-network` (`run-docker.sh` creates it). The compose `container_name` **is** the address — renaming it breaks every caller that resolves the name.
+Host face `http://localhost:8088`; a container dials `http://tasks-server:8088` on the shared `pia-network` (`pia init` creates it; `run-docker.sh` only asserts it). The compose `container_name` **is** the address — renaming it breaks every caller that resolves the name.
 
 ## Endpoints
 

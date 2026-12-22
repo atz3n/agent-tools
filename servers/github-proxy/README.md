@@ -12,7 +12,7 @@ curl -s http://localhost:8086/user                            # 200
 curl -s http://localhost:8086/repos/octocat/Hello-World/branches   # 404 — not whitelisted
 ```
 
-Host face `http://localhost:8086`; a container dials `http://gh-proxy:8086` on the shared `pia-network` (`run-docker.sh` creates it). The compose `container_name` **is** the address — renaming it breaks every caller that resolves the name. To rotate the token: rewrite the file, then `./scripts/stop-docker.sh && ./scripts/run-docker.sh`.
+Host face `http://localhost:8086`; a container dials `http://gh-proxy:8086` on the shared `pia-network` (`pia init` creates it; `run-docker.sh` only asserts it). The compose `container_name` **is** the address — renaming it breaks every caller that resolves the name. To rotate the token: rewrite the file, then `./scripts/stop-docker.sh && ./scripts/run-docker.sh`.
 
 ## Endpoints
 

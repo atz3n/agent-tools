@@ -16,7 +16,7 @@ curl -s http://localhost:8089/mlx-serve/health
 curl -s http://localhost:8089/openrouter/v1/models
 ```
 
-Host face `http://localhost:8089`; a container dials `http://llm-proxy:8089` on the shared `pia-network` (`run-docker.sh` creates it) — that name is what the pia image bakes as its inference route. The compose `container_name` **is** the address: renaming it breaks every agent that resolves it.
+Host face `http://localhost:8089`; a container dials `http://llm-proxy:8089` on the shared `pia-network` (`pia init` creates it; `run-docker.sh` only asserts it) — that name is what the pia image bakes as its inference route. The compose `container_name` **is** the address: renaming it breaks every agent that resolves it.
 
 ## Routes
 

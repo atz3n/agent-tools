@@ -1865,3 +1865,42 @@ if [ -n "$SSH_DEAD_PID" ] && [ -S "$SSH_DEAD_SOCK" ]; then
 else
     echo -e "  ${YELLOW}SKIP${NC}: python3 missing — dead-socket warning not tested"
 fi
+
+# =============================================================================
+# SECTION: subnet_overlaps / ipv4_to_int
+# =============================================================================
+echo ""
+echo -e "${YELLOW}=== SECTION: subnet overlap ===${NC}"
+
+eval "$(sed -n '/^ipv4_to_int()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^subnet_overlaps()/,/^}/p' "$AGENTS")"
+
+subnet_overlaps_case() {
+    TOTAL=$((TOTAL + 1))
+    subnet_overlaps "$1" "$2" >/dev/null 2>&1; local got=$?
+    if [ "$got" = "$3" ]; then
+        echo -e "  ${GREEN}PASS${NC}: subnet_overlaps $1 ~ $2 (want exit $3)"; PASS=$((PASS + 1))
+    else
+        echo -e "  ${RED}FAIL${NC}: subnet_overlaps $1 ~ $2 want exit $3, got $got"; FAIL=$((FAIL + 1))
+    fi
+}
+
+subnet_overlaps_case "10.197.0.0/16" "10.197.0.0/16" 0
+subnet_overlaps_case "10.197.0.0/16" "10.197.5.0/24" 0
+subnet_overlaps_case "10.197.5.0/24" "10.197.0.0/16" 0
+subnet_overlaps_case "10.197.0.0/16" "10.198.0.0/16" 1
+subnet_overlaps_case "172.17.0.0/16" "10.197.0.0/16" 1
+subnet_overlaps_case "10.197.0.0/16" "garbage" 1
+subnet_overlaps_case "10.197.0.0/33" "10.197.0.0/16" 1
+
+if [ "$(ipv4_to_int 10.197.0.2)" = "$(( (10 * 256 + 197) * 256 * 256 + 2 ))" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: ipv4_to_int converts an address"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ipv4_to_int 10.197.0.2 (got '$(ipv4_to_int 10.197.0.2)')"; FAIL=$((FAIL + 1))
+fi
+ipv4_to_int "10.197.0" >/dev/null 2>&1
+if [ $? -ne 0 ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: ipv4_to_int rejects a short address"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ipv4_to_int accepted '10.197.0'"; FAIL=$((FAIL + 1))
+fi

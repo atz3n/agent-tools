@@ -13,7 +13,7 @@ curl -s "http://localhost:8087/task/data"                  # 400, missing id
 curl -s "http://localhost:8087/unknown"                    # 404, not whitelisted
 ```
 
-Host face `http://localhost:8087`; a container dials `http://odoo-proxy:8087` on the shared `pia-network` (`run-docker.sh` creates it). The compose `container_name` **is** the address — renaming it breaks every caller that resolves the name. To rotate credentials: rewrite the file(s), then `./scripts/stop-docker.sh && ./scripts/run-docker.sh`.
+Host face `http://localhost:8087`; a container dials `http://odoo-proxy:8087` on the shared `pia-network` (`pia init` creates it; `run-docker.sh` only asserts it). The compose `container_name` **is** the address — renaming it breaks every caller that resolves the name. To rotate credentials: rewrite the file(s), then `./scripts/stop-docker.sh && ./scripts/run-docker.sh`.
 
 ## Endpoints
 

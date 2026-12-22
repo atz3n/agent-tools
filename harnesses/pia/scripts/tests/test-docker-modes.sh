@@ -42,6 +42,13 @@ eval "$(sed -n '/^pia_network_subnet()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^pia_network_members()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^ensure_pia_network()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^check_pia_network()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^run_bounded()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^ipv4_to_int()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^subnet_overlaps()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_nested_networks()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^dind_siblings_for()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^warn_nested_collision()/,/^}/p' "$AGENTS")"
+eval "$(sed -n '/^cmd_init()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^doctor_fix_network()/,/^}/p' "$AGENTS")"
 eval "$(grep '^DOCTOR_INFERENCE_NAME=' "$AGENTS")"
 eval "$(sed -n '/^doctor_finding()/,/^}/p' "$AGENTS")"
@@ -1469,6 +1476,22 @@ if [ "$(docker container inspect -f '{{.State.Status}}' "$NET_SIB" 2>/dev/null)"
             TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: shared-namespace membership on the real engine"; FAIL=$((FAIL + 1))
         fi
         docker rm -f "$NET_SHARE" "$NET_PEER_OFF" "$NET_SHARE_OFF" > /dev/null 2>&1
+
+        NET_COLLIDE="pia-qa-collide-$$"
+        unset -f dind_siblings_for container_is_running 2>/dev/null
+        eval "$(sed -n '/^dind_siblings_for()/,/^}/p' "$AGENTS")"
+        eval "$(sed -n '/^container_is_running()/,/^}/p' "$AGENTS")"
+        if docker exec "$NET_SIB" docker network create --subnet "$NETWORK_SUBNET" "$NET_COLLIDE" > /dev/null 2>&1; then
+            WARN_COLL="$(warn_nested_collision "$NET_AGENT" 2>&1)"
+            if echo "$WARN_COLL" | grep -qF "$NET_COLLIDE" && echo "$WARN_COLL" | grep -qF "overlapping"; then
+                TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a nested network overlapping the service network is named at session touch"; PASS=$((PASS + 1))
+            else
+                TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: collision warning (got '$WARN_COLL')"; FAIL=$((FAIL + 1))
+            fi
+            docker exec "$NET_SIB" docker network rm "$NET_COLLIDE" > /dev/null 2>&1
+        else
+            TOTAL=$((TOTAL + 1)); echo -e "  ${YELLOW}SKIP${NC}: nested daemon refused a same-subnet network — collision not reproducible here"; PASS=$((PASS + 1))
+        fi
     else
         TOTAL=$((TOTAL + 3)); echo -e "  ${YELLOW}SKIP${NC}: no network for the nested fence checks (3 tests)"; PASS=$((PASS + 3))
     fi
@@ -1477,19 +1500,26 @@ else
 fi
 docker rm -f "$NET_SRV" "$NET_AGENT" "$NET_SIB" > /dev/null 2>&1 || true
 
-QA_ENSURE_NET="pia-qa-ensure-$$"
-QA_ENSURE_CLASH="pia-qa-clash-$$"
-docker network rm "$QA_ENSURE_NET" "$QA_ENSURE_CLASH" > /dev/null 2>&1
-docker network create --subnet 10.253.66.0/24 "$QA_ENSURE_CLASH" > /dev/null 2>&1
-awk '/^pia_network_out=/{c=3} c&&c--' "$REPO_ROOT/servers/tasks-server/scripts/run-docker.sh" \
-    | sed -e "s/pia-network/$QA_ENSURE_NET/g" -e 's|10\.197\.0\.0/16|10.253.66.0/24|' > "/tmp/pia-qa-ensure-$$"
-QA_ENSURE_OUT="$(bash "/tmp/pia-qa-ensure-$$" 2>&1)"; QA_ENSURE_CODE=$?
-if [ "$QA_ENSURE_CODE" != "0" ] && echo "$QA_ENSURE_OUT" | grep -Eq 'neither created nor inspected: .+'; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a service's ensure-line reports the engine's reason for refusing the network"; PASS=$((PASS + 1))
+QA_ASSERT_NET="pia-qa-assert-$$"
+docker network rm "$QA_ASSERT_NET" > /dev/null 2>&1
+awk '/network inspect pia-network/{c=2} c&&c--' "$REPO_ROOT/servers/tasks-server/scripts/run-docker.sh" \
+    | sed -e "s/pia-network/$QA_ASSERT_NET/g" > "/tmp/pia-qa-assert-$$"
+QA_ASSERT_OUT="$(bash "/tmp/pia-qa-assert-$$" 2>&1)"; QA_ASSERT_CODE=$?
+if [ "$QA_ASSERT_CODE" != "0" ] && echo "$QA_ASSERT_OUT" | grep -qF "pia.sh init" && \
+   echo "$QA_ASSERT_OUT" | grep -qF 'docker network create --subnet' && \
+   ! docker network inspect "$QA_ASSERT_NET" > /dev/null 2>&1; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a service script asserts the network, never creates it, and names 'pia init'"; PASS=$((PASS + 1))
 else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ensure-line failure (exit=$QA_ENSURE_CODE out='$QA_ENSURE_OUT')"; FAIL=$((FAIL + 1))
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: assert-line failure (exit=$QA_ASSERT_CODE out='$QA_ASSERT_OUT')"; FAIL=$((FAIL + 1))
 fi
-rm -f "/tmp/pia-qa-ensure-$$"; docker network rm "$QA_ENSURE_NET" "$QA_ENSURE_CLASH" > /dev/null 2>&1
+docker network create "$QA_ASSERT_NET" > /dev/null 2>&1
+bash "/tmp/pia-qa-assert-$$" > /dev/null 2>&1; QA_ASSERT_CODE=$?
+if [ "$QA_ASSERT_CODE" = "0" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the service assert-line passes an existing network"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: assert-line refused an existing network (exit=$QA_ASSERT_CODE)"; FAIL=$((FAIL + 1))
+fi
+rm -f "/tmp/pia-qa-assert-$$"; docker network rm "$QA_ASSERT_NET" > /dev/null 2>&1
 
 FIX_NET="pia-doctor-test-$$"
 FIX_MEMBER="pia-test-fix-member-$$"
@@ -1516,6 +1546,39 @@ else
 fi
 docker rm -f "$FIX_MEMBER" > /dev/null 2>&1 || true
 docker network rm "$FIX_NET" > /dev/null 2>&1 || true
+
+INIT_NET="pia-qa-init-$$"
+INIT_SUBNET="10.253.88.0/24"
+NETWORK_NAME_SAVE="$NETWORK_NAME"
+NETWORK_SUBNET_SAVE="$NETWORK_SUBNET"
+NETWORK_NAME="$INIT_NET"
+NETWORK_SUBNET="$INIT_SUBNET"
+docker network rm "$INIT_NET" > /dev/null 2>&1
+INIT_OUT="$(cmd_init 2>&1)"; INIT_CODE=$?
+INIT_SEEN="$(docker network inspect "$INIT_NET" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)"
+if [ "$INIT_CODE" = "0" ] && [ "$INIT_SEEN" = "$INIT_SUBNET" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'pia init' creates the network on the configured subnet"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'pia init' create (exit=$INIT_CODE subnet='$INIT_SEEN' out='$INIT_OUT')"; FAIL=$((FAIL + 1))
+fi
+INIT_OUT="$(cmd_init 2>&1)"; INIT_CODE=$?
+if [ "$INIT_CODE" = "0" ] && echo "$INIT_OUT" | grep -qF "already on"; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'pia init' is idempotent"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'pia init' idempotence (exit=$INIT_CODE out='$INIT_OUT')"; FAIL=$((FAIL + 1))
+fi
+docker network rm "$INIT_NET" > /dev/null 2>&1
+docker network create --subnet 10.253.89.0/24 "$INIT_NET" > /dev/null 2>&1
+INIT_OUT="$(cmd_init 2>&1)"; INIT_CODE=$?
+INIT_SEEN="$(docker network inspect "$INIT_NET" -f '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null)"
+if [ "$INIT_CODE" != "0" ] && echo "$INIT_OUT" | grep -qF "doctor fix network" && [ "$INIT_SEEN" = "10.253.89.0/24" ]; then
+    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: 'pia init' reports a wrong-subnet network and never rebuilds it"; PASS=$((PASS + 1))
+else
+    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: 'pia init' wrong-subnet (exit=$INIT_CODE subnet='$INIT_SEEN' out='$INIT_OUT')"; FAIL=$((FAIL + 1))
+fi
+NETWORK_NAME="$NETWORK_NAME_SAVE"
+NETWORK_SUBNET="$NETWORK_SUBNET_SAVE"
+docker network rm "$INIT_NET" > /dev/null 2>&1
 
 CAPTURE_TIMEOUT="$CAPTURE_TIMEOUT_SAVE"
 

@@ -22,6 +22,7 @@ pia ask "Summarize the TODOs"    # one-shot prompt in an ephemeral container
 
 | Command | Description |
 |---------|-------------|
+| `pia init` | One-time host setup: create `pia-network` on the configured subnet — idempotent; a wrong-subnet network is reported, never rebuilt (`pia doctor fix network` rebuilds it) |
 | `pia run [NAME] [OPTIONS]` | Start an agent container; auto-names `pia-XXXXXXXX` if NAME is omitted, starts an existing stopped one otherwise |
 | `pia create [NAME] [OPTIONS]` | Create a stopped container without starting it (same options as `run`) |
 | `pia ask [NAME] <prompt>` | One-shot non-interactive prompt (`pi --print`). No NAME → ephemeral container removed afterwards; `-m <dir>` gives it a workspace |
@@ -66,7 +67,8 @@ Options of `pia run` / `create` / `restart`, placeable before or after the name:
 The extension sends these credentials only **to the proxy**, so containers carry no inference secrets at all — `pia` never reads, exports or forwards a provider key, and `docker inspect` shows none.
 
 ```bash
-cd ../../servers/llm-proxy && ./scripts/run-docker.sh   # once; needs secrets/openrouter-api-key.txt
+pia init                                              # once per host: creates pia-network
+cd ../../servers/llm-proxy && ./scripts/run-docker.sh   # needs secrets/openrouter-api-key.txt
 pia run myproj                                          # inside pi: /model → openrouter/… or mlx-serve/…
 ```
 
@@ -76,7 +78,7 @@ pia run myproj                                          # inside pi: /model → 
 
 ## Service Network (`pia-network`)
 
-Agent containers and the five service containers share a user-defined bridge network, so an agent reaches `llm-proxy:8089` and the skills reach the other proxies **by container name** — the host's published ports are not a route a container can take. The subnet is `10.197.0.0/16` (`PIA_NETWORK_SUBNET`); it is deliberately outside the ranges a nested `dockerd` claims, because the nested fence is a CIDR match. Network name, subnet reasoning, cut-over and the rootless-Docker checklist: [docs/network.md](docs/network.md).
+Agent containers and the five service containers share a user-defined bridge network, so an agent reaches `llm-proxy:8089` and the skills reach the other proxies **by container name** — the host's published ports are not a route a container can take. `pia init` creates it (and `pia run`/`create` still ensure it implicitly); the service `run-docker.sh` scripts only assert its existence and never create it — a nested `docker network create` inside a `--docker` session would put a second bridge on the same subnet in the agent's own namespace. The subnet is `10.197.0.0/16` (`PIA_NETWORK_SUBNET`); it is deliberately outside the ranges a nested `dockerd` claims, because the nested fence is a CIDR match, and `pia doctor` and every session touch report a nested network that overlaps it anyway. Network name, subnet reasoning, cut-over and the rootless-Docker checklist: [docs/network.md](docs/network.md).
 
 ## Docker Access
 

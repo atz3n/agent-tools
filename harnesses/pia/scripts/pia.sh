@@ -130,6 +130,9 @@ Usage: $(basename "$0") <COMMAND> [ARGS]
 Multi-instance Pi Agent Container Manager.
 
 Commands:
+  init                       Create 'pia-network' on the configured subnet — one-time,
+                             idempotent host setup; a wrong-subnet network is reported,
+                             never rebuilt ('doctor fix network' rebuilds it)
   run [NAME] [OPTIONS]     Start a new agent container
   create [NAME] [OPTIONS]  Create a stopped agent container without starting it
   stop  [NAME]               Stop a named container
@@ -556,6 +559,55 @@ prepare_agent_network() {
     ensure_pia_network || return 1
     check_pia_network || return 1
     return 0
+}
+
+ipv4_to_int() {
+    local oifs="$IFS" IFS=. n v=0
+    set -- $1
+    IFS="$oifs"
+    [ $# -eq 4 ] || return 1
+    for n in "$@"; do
+        case "$n" in ''|*[!0-9]*) return 1 ;; esac
+        [ "$n" -le 255 ] || return 1
+        v=$(( v * 256 + n ))
+    done
+    echo "$v"
+}
+
+subnet_overlaps() {
+    local a="$1" b="$2"
+    local an="${a%/*}" al="${a#*/}" bn="${b%/*}" bl="${b#*/}"
+    local ai bi t
+    case "$al" in ''|*[!0-9]*) return 1 ;; esac
+    case "$bl" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$al" -le 32 ] && [ "$bl" -le 32 ] || return 1
+    ai="$(ipv4_to_int "$an")" || return 1
+    bi="$(ipv4_to_int "$bn")" || return 1
+    if [ "$al" -gt "$bl" ]; then
+        t="$al"; al="$bl"; bl="$t"; t="$ai"; ai="$bi"; bi="$t"
+    fi
+    [ $(( ai >> (32 - al) )) -eq $(( bi >> (32 - al) )) ]
+}
+
+dind_nested_networks() {
+    docker exec "$1" sh -c 'ids=$(docker network ls -q 2>/dev/null); [ -n "$ids" ] || exit 0; docker network inspect -f "{{.Name}} {{range .IPAM.Config}}{{.Subnet}}{{end}}" $ids 2>/dev/null' 2>/dev/null
+}
+
+# A nested bridge on the outer subnet appears beside the agent's own route in
+# the same namespace and can steal the agent's address — report, never remove.
+warn_nested_collision() {
+    local name="$1" dind net sub outer
+    outer="$(pia_network_subnet)"
+    [ -n "$outer" ] || outer="$NETWORK_SUBNET"
+    for dind in $(dind_siblings_for "$name"); do
+        container_is_running "$dind" || continue
+        dind_api_answering "$dind" || continue
+        while read -r net sub; do
+            [ -n "$sub" ] || continue
+            subnet_overlaps "$sub" "$outer" || continue
+            log_warn "Daemon '${dind}' holds nested network '${net}' on ${sub}, overlapping '${NETWORK_NAME}' (${outer}) — nested containers route around their fence and can take the agent's own address; remove it: docker exec ${dind} docker network rm ${net}; if this session's traffic black-holes, recover: $(basename "$0") restart ${name#pia-}"
+        done < <(dind_nested_networks "$dind")
+    done
 }
 
 # "PORT" or "HOSTPORT:PORT" -> "HOSTPORT:PORT"; anything else returns non-zero.
@@ -1305,6 +1357,7 @@ attach_session() {
     port_args="$(exec_port_args "$name")"
 
     warn_ssh_forward "$name"
+    warn_nested_collision "$name"
 
     log_cmd "docker exec ${exec_args} ${name_args} ${flag_args} ${port_args} ${name} pi --continue"
     local rc=0
@@ -1609,6 +1662,7 @@ cmd_run() {
             log_error "Container '${name}' is already running."
             log_error "Use 'pia exec ${name}' to interact, or 'pia restart ${name}' to restart."
             warn_dind_dead "$name"
+            warn_nested_collision "$name"
             exit 1
         else
             log_info "Container '${name}' exists but is stopped. Starting it..."
@@ -2091,6 +2145,7 @@ cmd_exec() {
         exit 1
     fi
     warn_dind_dead "$name"
+    warn_nested_collision "$name"
 
     local name_args
     name_args="$(exec_name_args "$name")"
@@ -2531,6 +2586,7 @@ cmd_sh() {
         exit 1
     fi
     warn_dind_dead "$name"
+    warn_nested_collision "$name"
 
     local exec_args
     exec_args="$(exec_tty_args)"
@@ -3279,7 +3335,7 @@ doctor_finding() {
 }
 
 doctor_network() {
-    local observed name
+    local observed name net sub outer
 
     observed="$(pia_network_subnet)"
     if [ -z "$observed" ]; then
@@ -3287,6 +3343,7 @@ doctor_network() {
     elif [ "$observed" != "$NETWORK_SUBNET" ]; then
         doctor_finding "Network '${NETWORK_NAME}' is on ${observed}, PIA_NETWORK_SUBNET says ${NETWORK_SUBNET} — 'pia doctor fix network'."
     fi
+    outer="${observed:-$NETWORK_SUBNET}"
 
     if [ -n "$observed" ] && ! pia_network_members | tr ' ' '\n' | grep -qx "$DOCTOR_INFERENCE_NAME"; then
         doctor_finding "No container named '${DOCTOR_INFERENCE_NAME}' is on '${NETWORK_NAME}' — an agent cannot resolve inference: 'docker network connect ${NETWORK_NAME} ${DOCTOR_INFERENCE_NAME}', or servers/llm-proxy/scripts/run-docker.sh if it is not running."
@@ -3296,6 +3353,12 @@ doctor_network() {
         [ -n "$name" ] || continue
         dind_fence_present "$name" \
             || doctor_finding "Daemon '${name}' has no nested-container fence — 'pia doctor fix network'."
+        dind_api_answering "$name" || continue
+        while read -r net sub; do
+            [ -n "$sub" ] || continue
+            subnet_overlaps "$sub" "$outer" \
+                && doctor_finding "Daemon '${name}' holds nested network '${net}' on ${sub}, overlapping '${NETWORK_NAME}' (${outer}) — nested containers route around their fence; remove it: docker exec ${name} docker network rm ${net}"
+        done < <(dind_nested_networks "$name")
     done < <(docker ps --filter "label=pia-role=dind" --format '{{.Names}}' 2>/dev/null)
 
     while IFS=$'\t' read -r _ name _; do
@@ -3593,6 +3656,41 @@ doctor_fix_guard() {
     return $rc
 }
 
+cmd_init() {
+    case "${1:-}" in
+        -h|--help)
+            echo "Usage: $(basename "$0") init"
+            echo ""
+            echo "One-time host setup: creates '${NETWORK_NAME}' on ${NETWORK_SUBNET}"
+            echo "(override with PIA_NETWORK_SUBNET). Idempotent; an existing network"
+            echo "on a different subnet is reported, never rebuilt — containers may"
+            echo "be attached: use '$(basename "$0") doctor fix network' for that."
+            exit 0 ;;
+        "") ;;
+        *)
+            log_error "'init' takes no arguments (got '$1'). Run '$(basename "$0") init --help'."
+            exit 1 ;;
+    esac
+
+    if ! docker info > /dev/null 2>&1; then
+        log_error "Cannot reach the Docker daemon — 'pia init' needs it to create '${NETWORK_NAME}'."
+        exit 1
+    fi
+
+    local observed
+    observed="$(pia_network_subnet)"
+    if [ -z "$observed" ]; then
+        ensure_pia_network || exit 1
+        log_info "Created network '${NETWORK_NAME}' on ${NETWORK_SUBNET}."
+    elif [ "$observed" = "$NETWORK_SUBNET" ]; then
+        log_info "Network '${NETWORK_NAME}' is already on ${NETWORK_SUBNET}."
+    else
+        log_error "Network '${NETWORK_NAME}' is on ${observed}; PIA_NETWORK_SUBNET expects ${NETWORK_SUBNET}."
+        log_error "Not rebuilding — containers may be attached: $(basename "$0") doctor fix network."
+        exit 1
+    fi
+}
+
 cmd_doctor() {
     if ! docker info > /dev/null 2>&1; then
         log_error "Cannot reach the Docker daemon — 'pia doctor' has nothing to report without it."
@@ -3681,6 +3779,7 @@ cmd_resume() {
     if container_is_running "$name"; then
         log_info "Container '${name}' is already running."
         warn_dind_dead "$name"
+        warn_nested_collision "$name"
         exit 0
     fi
 
@@ -3723,6 +3822,8 @@ shift "${#CLEAN_ARGS[@]}"
 set -- "${CLEAN_ARGS[@]:1}"
 
 case "$COMMAND" in
+    init)
+        cmd_init "$@" ;;
     run)
         cmd_run "$@" ;;
     create)

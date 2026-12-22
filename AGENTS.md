@@ -89,8 +89,10 @@ All five services use a package-based structure (`github_proxy/`, `odoo_proxy/`,
 
 - All five services use `python:3.14-alpine` base images.
 - Docker Compose files publish on `127.0.0.1`: that is the host's face. Containers
-  reach a service by its `container_name` over the shared `pia-network`, which each
-  `run-docker.sh` creates before compose starts (compose declares it `external: true`,
+  reach a service by its `container_name` over the shared `pia-network`, created once
+  per host by `pia init` (and ensured by `pia run`); the service `run-docker.sh` scripts
+  only assert it exists — creating it inside a `--docker` session puts a colliding
+  bridge in the agent's own namespace (compose declares it `external: true`,
   so no project removes it). Subnet `10.197.0.0/16`, override with `PIA_NETWORK_SUBNET`.
 - Build scripts use `docker compose -p <project-name>` for project-scoped container naming.
 - Each server has scripts for: `build-docker.sh`, `run-docker.sh`, `pause-docker.sh` (compose `stop` — stops without removing), `stop-docker.sh`, `lint-project.sh`, `test-project.sh`, `coverage-project.sh`, `clean-project.sh`.
