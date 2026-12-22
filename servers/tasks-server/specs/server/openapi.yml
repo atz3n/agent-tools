@@ -3,7 +3,14 @@ info:
   title: Tasks Server API
   description: >
     REST API for managing tasks stored as markdown files with YAML frontmatter.
-    There is no authentication — the server is published on localhost only.
+    Authentication is governed by the ADMIN_TOKEN env var: unset, the server
+    is open (the pre-auth behavior, announced by a startup warning); set,
+    every data route requires an `Authorization: Bearer` token scoped to the
+    target project and the admin face (token CRUD) comes alive. Missing or
+    unknown token → 401; valid token, out-of-scope project → 403. HEAD
+    mirrors the GET status including 401/403. The static UI assets are served
+    without a token in both modes. When auth is disabled the admin paths are
+    not whitelisted and answer 404.
     Anything outside the paths below returns 404 with the flat error body
     {"error": "..."}; a whitelisted path called with an unsupported method
     (PUT, for instance) returns 405. HEAD is supported on every GET path and
@@ -19,7 +26,8 @@ servers:
   - url: http://tasks-server:8088
     description: From a container on the shared 'pia-network' network
 
-# No authentication — the server is localhost-only by design.
+# Open mode (ADMIN_TOKEN unset) is the documented default; when auth is
+# enabled every operation except the static UI assets requires bearerAuth.
 security: []
 
 paths:
@@ -67,6 +75,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "405":
           description: Method not allowed
           content:
@@ -139,6 +151,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "405":
           description: Method not allowed
           content:
@@ -172,6 +188,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "405":
           description: Method not allowed
           content:
@@ -242,6 +262,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "405":
           description: Method not allowed
           content:
@@ -279,6 +303,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "405":
           description: Method not allowed
           content:
@@ -319,6 +347,10 @@ paths:
                       type: string
                   count:
                     type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "405":
           description: Method not allowed
           content:
@@ -358,6 +390,10 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "405":
           description: Method not allowed
           content:
@@ -369,6 +405,151 @@ paths:
       responses:
         "200":
           description: Projects exist (no body)
+
+  /admin/tokens:
+    get:
+      summary: List agent tokens
+      description: >
+        Available only when auth is enabled; requires the admin bearer (the
+        ADMIN_TOKEN value). Metadata only — id, name, projects, created_at,
+        a 12-char hash prefix and a recoverable flag. No secret material of
+        any kind is ever returned here; plaintext comes solely from the
+        reveal route.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Token list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/TokenInfo"
+                  count:
+                    type: integer
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+    post:
+      summary: Mint an agent token
+      description: >
+        Creates a token scoped to the given projects. The plaintext token is
+        returned in this response and can be fetched again over
+        GET /admin/tokens/{id}/token — the store keeps a SHA-256 hash (what
+        authentication checks) plus an AESGCM-sealed copy of the plaintext.
+        `projects` must be a non-empty list of valid project names, or the
+        single wildcard "*" (not mixable). Names are unique.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, projects]
+              properties:
+                name:
+                  type: string
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9._ -]*$'
+                projects:
+                  type: array
+                  items:
+                    type: string
+                  minItems: 1
+      responses:
+        "201":
+          description: The token record plus the once-only plaintext token
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/TokenInfo"
+                  - type: object
+                    properties:
+                      token:
+                        type: string
+        "400":
+          description: Validation error (missing name, bad projects list, wildcard mixed, duplicate name)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "405":
+          description: Method not allowed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /admin/tokens/{id}/token:
+    get:
+      summary: Reveal an agent token's plaintext
+      description: >
+        Just-in-time decryption of one record's sealed token for the
+        authenticated admin. The request log records reveals by token id,
+        never plaintext.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Token id (8 random hex chars)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The plaintext token
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Token not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "409":
+          description: Record exists but its seal is absent or its key is gone (not recoverable)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+  /admin/tokens/{id}:
+    delete:
+      summary: Revoke an agent token
+      description: Live on the next request — no restart.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Token id (8 random hex chars)
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Revoked (no body)
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          description: Token not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
 
   /ui:
     get:
@@ -465,7 +646,58 @@ components:
       schema:
         type: string
 
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: >
+        Agent token (minted via POST /admin/tokens) or the admin secret.
+        Required on every data route when ADMIN_TOKEN is set; the admin face
+        accepts only the admin secret; the admin secret acts as an all-projects
+        wildcard on the data face.
+
+  responses:
+    Unauthorized:
+      description: Missing or unknown bearer token (auth-enabled mode only)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: Valid token, project out of scope (auth-enabled mode only)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
   schemas:
+    TokenInfo:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Token id (8 random hex chars)
+        name:
+          type: string
+          description: Unique human-readable name
+        projects:
+          type: array
+          items:
+            type: string
+          description: Allowed project names, or the single "*" wildcard
+        created_at:
+          type: string
+          format: date-time
+        token_sha256:
+          type: string
+          description: First 12 hex chars of the token's SHA-256
+        recoverable:
+          type: boolean
+          description: >
+            Best-effort - True when a seal is present and the secret it names is
+            configured. A flag can still be True for a seal the current secret
+            does not open (e.g. minted before an ADMIN_TOKEN rotation); the
+            reveal route is the authority (409 when it cannot open).
     Task:
       type: object
       properties:

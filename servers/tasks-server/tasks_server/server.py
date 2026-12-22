@@ -9,6 +9,13 @@ REST endpoints:
   DELETE /tasks/{id}         — delete a task
   GET    /projects           — list all projects
   POST   /projects           — create a new project
+  GET    /admin/tokens            — list agent token metadata (auth-enabled mode only)
+  POST   /admin/tokens            — mint an agent token (admin bearer)
+  GET    /admin/tokens/{id}/token — reveal one token's plaintext (admin bearer)
+  DELETE /admin/tokens/{id}       — revoke an agent token (admin bearer)
+
+With ADMIN_TOKEN set, every data route additionally requires a Bearer token
+scoped to the target project; the UI's static assets load unauthenticated.
 """
 
 from __future__ import annotations
@@ -22,7 +29,8 @@ import threading
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
-from .config import BIND_HOST, PORT, init_tasks_dir, logger
+from . import auth
+from .config import BIND_HOST, PORT, init_tasks_dir, log_auth_state, logger
 from .storage import (
     VALID_PRIORITIES,
     VALID_STATUSES,
@@ -93,8 +101,28 @@ def _field_type_error(body: dict) -> str | None:
     return None
 
 
+_TASK_ID_RE = re.compile(r"^/tasks/(\d+)$")
+_ADMIN_TOKEN_ID_RE = re.compile(r"^/admin/tokens/([0-9a-f]+)$")
+_ADMIN_TOKEN_REVEAL_RE = re.compile(r"^/admin/tokens/([0-9a-f]+)/token$")
+
+
+def _is_static_path(path: str) -> bool:
+    return path == "/ui" or path.startswith(("/css/", "/js/"))
+
+
 class ProxyHandler(http.server.BaseHTTPRequestHandler):
     """Handle requests to the tasks server endpoints."""
+
+    _token_scope: list[str] | None = None
+
+    def _denied_scope(self, method: str, project: str) -> bool:
+        """Log and answer 403 when the request's scope excludes ``project``."""
+        scope = self._token_scope
+        if scope is not None and not auth.scope_allows(scope, project):
+            _log(method, self.path, 403, self.client_address[0])
+            self._send_json(403, {"error": f"project out of scope: {project!r}"})
+            return True
+        return False
 
     def _send_json(self, status: int, data: dict | list) -> None:
         body = json.dumps(data, indent=2, default=str).encode("utf-8")
@@ -134,7 +162,11 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             _log("GET", self.path, 400, self.client_address[0])
             self._send_json(400, {"error": "invalid project filter"})
             return
+        if project is not None and self._denied_scope("GET", project):
+            return
         tasks = list_tasks(project=project, status=status)
+        if self._token_scope is not None:
+            tasks = [t for t in tasks if auth.scope_allows(self._token_scope, str(t.get("project", "")))]
         _log("GET", self.path, 200, self.client_address[0])
         self._send_json(200, {"tasks": tasks, "count": len(tasks)})
 
@@ -144,6 +176,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         if task is None:
             _log("GET", self.path, 404, self.client_address[0])
             self._send_json(404, {"error": f"task {task_id} not found"})
+            return
+        if self._denied_scope("GET", str(task.get("project", ""))):
             return
         _log("GET", self.path, 200, self.client_address[0])
         self._send_json(200, {"task": task})
@@ -180,6 +214,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         if not valid_project_name(project):
             _log("POST", self.path, 400, self.client_address[0])
             self._send_json(400, {"error": f"invalid project name: {project!r}"})
+            return
+
+        if self._denied_scope("POST", project):
             return
 
         type_error = _field_type_error(body)
@@ -238,6 +275,18 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                 self._send_json(400, {"error": f"invalid project name: {new_project!r}"})
                 return
 
+        if self._token_scope is not None:
+            existing = get_task(task_id)
+            if existing is None:
+                _log("PATCH", self.path, 404, self.client_address[0])
+                self._send_json(404, {"error": f"task {task_id} not found"})
+                return
+            if self._denied_scope("PATCH", str(existing.get("project", ""))):
+                return
+            if isinstance(new_project, str) and new_project.strip():
+                if self._denied_scope("PATCH", new_project.strip()):
+                    return
+
         try:
             task = update_task(task_id, body)
         except ValueError as exc:
@@ -253,6 +302,14 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle_task_delete(self, task_id: int) -> None:
         """Handle DELETE /tasks/{id}."""
+        if self._token_scope is not None:
+            existing = get_task(task_id)
+            if existing is None:
+                _log("DELETE", self.path, 404, self.client_address[0])
+                self._send_json(404, {"error": f"task {task_id} not found"})
+                return
+            if self._denied_scope("DELETE", str(existing.get("project", ""))):
+                return
         if not delete_task(task_id):
             _log("DELETE", self.path, 404, self.client_address[0])
             self._send_json(404, {"error": f"task {task_id} not found"})
@@ -263,6 +320,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
     def _handle_projects_list(self) -> None:
         """Handle GET /projects."""
         projects = list_projects()
+        if self._token_scope is not None:
+            projects = auth.filter_scoped(self._token_scope, projects)
         _log("GET", self.path, 200, self.client_address[0])
         self._send_json(200, {"projects": projects, "count": len(projects)})
 
@@ -292,6 +351,9 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                                            "(single path segment: alnum, then alnum, spaces, '-', '_', '.')"})
             return
 
+        if self._denied_scope("POST", name):
+            return
+
         try:
             create_project(name)
         except ValueError as exc:
@@ -300,6 +362,92 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
         _log("POST", self.path, 201, self.client_address[0])
         self._send_json(201, {"project": name})
+
+    def _handle_admin_tokens_list(self) -> None:
+        """Handle GET /admin/tokens."""
+        tokens = auth.list_tokens()
+        _log("GET", self.path, 200, self.client_address[0])
+        self._send_json(200, {"tokens": tokens, "count": len(tokens)})
+
+    def _handle_admin_token_reveal(self, token_id: str) -> None:
+        """Handle GET /admin/tokens/{id}/token."""
+        found, plaintext = auth.reveal_token(token_id)
+        if not found:
+            _log("GET", self.path, 404, self.client_address[0])
+            self._send_json(404, {"error": f"token {token_id} not found"})
+            return
+        if plaintext is None:
+            _log("GET", self.path, 409, self.client_address[0])
+            self._send_json(409, {"error": "token not recoverable"})
+            return
+        _log("GET", self.path, 200, self.client_address[0])
+        self._send_json(200, {"token": plaintext})
+
+    def _handle_admin_tokens_create(self) -> None:
+        """Handle POST /admin/tokens."""
+        body, body_error = self._read_body()
+        if body is None:
+            _log("POST", self.path, 400, self.client_address[0])
+            self._send_json(400, {"error": body_error})
+            return
+
+        name = body.get("name")
+        if not isinstance(name, str) or not name.strip():
+            _log("POST", self.path, 400, self.client_address[0])
+            self._send_json(400, {"error": "name must be a non-empty string"})
+            return
+        name = name.strip()
+        if not valid_project_name(name):
+            _log("POST", self.path, 400, self.client_address[0])
+            self._send_json(400, {"error": f"invalid token name: {name!r}"})
+            return
+
+        projects = body.get("projects")
+        if not isinstance(projects, list) or not projects or not all(isinstance(p, str) for p in projects):
+            _log("POST", self.path, 400, self.client_address[0])
+            self._send_json(400, {"error": "projects must be a non-empty list of strings"})
+            return
+        if auth.WILDCARD in projects and len(projects) > 1:
+            _log("POST", self.path, 400, self.client_address[0])
+            self._send_json(400, {"error": '"*" cannot be combined with other projects'})
+            return
+        for project in projects:
+            if project != auth.WILDCARD and not valid_project_name(project):
+                _log("POST", self.path, 400, self.client_address[0])
+                self._send_json(400, {"error": f"invalid project name: {project!r}"})
+                return
+
+        try:
+            result = auth.mint_token(name, projects)
+        except OSError as exc:
+            logger.warning("token store write failed (%s)", exc)
+            _log("POST", self.path, 500, self.client_address[0])
+            self._send_json(500, {"error": "could not write token store"})
+            return
+        if result is None:
+            _log("POST", self.path, 400, self.client_address[0])
+            self._send_json(400, {"error": f"token name already exists: {name!r}"})
+            return
+        record, plaintext = result
+        _log("POST", self.path, 201, self.client_address[0])
+        self._send_json(201, {**record, "token": plaintext})
+
+    def _handle_admin_token_delete(self, token_id: str) -> None:
+        """Handle DELETE /admin/tokens/{id}."""
+        try:
+            revoked = auth.revoke_token(token_id)
+        except OSError as exc:
+            logger.warning("token store write failed (%s)", exc)
+            _log("DELETE", self.path, 500, self.client_address[0])
+            self._send_json(500, {"error": "could not write token store"})
+            return
+        if not revoked:
+            _log("DELETE", self.path, 404, self.client_address[0])
+            self._send_json(404, {"error": f"token {token_id} not found"})
+            return
+        _log("DELETE", self.path, 204, self.client_address[0])
+        self.send_response(204)
+        self.end_headers()
 
     def _serve_static(self, path: str, content_type: str) -> None:
         """Serve a static file from the ui/ directory.
@@ -323,6 +471,7 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
             return
         self.send_response(200)
         self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-cache")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)
@@ -346,12 +495,23 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
 
     def _handle_head(self, path: str) -> None:
         """Handle HEAD — mirror the status GET would return, without a body."""
+        scope = self._token_scope
         if path == "/tasks":
             project = parse_qs(urlparse(self.path).query).get("project", [None])[0]
-            bad_filter = project is not None and not valid_project_name(project)
-            status, ct = (400 if bad_filter else 200), "application/json"
+            if project is not None and not valid_project_name(project):
+                status, ct = 400, "application/json"
+            elif project is not None and scope is not None and not auth.scope_allows(scope, project):
+                status, ct = 403, "application/json"
+            else:
+                status, ct = 200, "application/json"
         elif path == "/projects":
             status, ct = 200, "application/json"
+        elif path == "/admin/tokens":
+            status, ct = 200, "application/json"
+        elif (am := _ADMIN_TOKEN_REVEAL_RE.match(path)):
+            found, plaintext = auth.reveal_token(am.group(1))
+            status = 200 if (found and plaintext is not None) else (404 if not found else 409)
+            ct = "application/json"
         elif path == "/ui":
             status, ct = self._static_status("index.html"), "text/html; charset=utf-8"
         elif path.startswith("/css/"):
@@ -359,8 +519,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         elif path.startswith("/js/"):
             status, ct = self._static_status(path.lstrip("/")), "application/javascript"
         elif (m := _TASK_ID_RE.match(path)):
-            found = get_task(int(m.group(1))) is not None
-            status, ct = (200 if found else 404), "application/json"
+            task = get_task(int(m.group(1)))
+            if task is None:
+                status, ct = 404, "application/json"
+            elif scope is not None and not auth.scope_allows(scope, str(task.get("project", ""))):
+                status, ct = 403, "application/json"
+            else:
+                status, ct = 200, "application/json"
         else:
             status, ct = 404, ""
         _log("HEAD", self.path, status, self.client_address[0])
@@ -381,10 +546,29 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         raw_path = self.path
         path = raw_path.split("?")[0]
 
-        if not is_allowed_endpoint(path):
+        if not is_allowed_endpoint(path, auth.auth_enabled()):
             _log(method, raw_path, 404, self.client_address[0])
             self._send_json(404, {"error": "endpoint not found"})
             return
+
+        self._token_scope = None
+        if auth.auth_enabled() and not _is_static_path(path):
+            authorization = self.headers.get("authorization", "")
+            if path.startswith("/admin/"):
+                if not auth.check_admin(authorization):
+                    _log(method, raw_path, 401, self.client_address[0])
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+            elif auth.check_admin(authorization):
+                self._token_scope = [auth.WILDCARD]
+            else:
+                record = auth.lookup_token(authorization)
+                if record is None:
+                    _log(method, raw_path, 401, self.client_address[0])
+                    self._send_json(401, {"error": "unauthorized"})
+                    return
+                projects = record.get("projects")
+                self._token_scope = projects if isinstance(projects, list) else []
 
         params = parse_qs(urlparse(raw_path).query)
 
@@ -397,11 +581,17 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                         self._handle_tasks_list(params)
                     case "/projects":
                         self._handle_projects_list()
+                    case "/admin/tokens":
+                        self._handle_admin_tokens_list()
                     case "/ui":
                         self._handle_ui()
                     case _ if path.startswith(("/css/", "/js/")):
                         self._handle_static()
                     case _:
+                        am = _ADMIN_TOKEN_REVEAL_RE.match(path)
+                        if am:
+                            self._handle_admin_token_reveal(am.group(1))
+                            return
                         m = _TASK_ID_RE.match(path)
                         if m:
                             self._handle_task_get(int(m.group(1)))
@@ -414,6 +604,8 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                         self._handle_task_create()
                     case "/projects":
                         self._handle_projects_create()
+                    case "/admin/tokens":
+                        self._handle_admin_tokens_create()
                     case _:
                         _log("POST", raw_path, 404, self.client_address[0])
                         self._send_json(404, {"error": "not found"})
@@ -425,6 +617,10 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
                     _log("PATCH", raw_path, 404, self.client_address[0])
                     self._send_json(404, {"error": "not found"})
             case "DELETE":
+                am = _ADMIN_TOKEN_ID_RE.match(path)
+                if am:
+                    self._handle_admin_token_delete(am.group(1))
+                    return
                 m = _TASK_ID_RE.match(path)
                 if m:
                     self._handle_task_delete(int(m.group(1)))
@@ -458,15 +654,13 @@ class ProxyHandler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-_TASK_ID_RE = re.compile(r"^/tasks/(\d+)$")
-
-
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
     init_tasks_dir()
+    log_auth_state()
 
     server = http.server.ThreadingHTTPServer((BIND_HOST, PORT), ProxyHandler)
     server.daemon_threads = True
@@ -477,6 +671,10 @@ if __name__ == "__main__":
     logger.info("  PATCH  /tasks/{id}         — update a task")
     logger.info("  DELETE /tasks/{id}         — delete a task")
     logger.info("  GET    /projects           — list projects")
+    if auth.auth_enabled():
+        logger.info("  GET    /admin/tokens       — list agent tokens")
+        logger.info("  POST   /admin/tokens       — mint an agent token")
+        logger.info("  DELETE /admin/tokens/{id}  — revoke an agent token")
 
     signal.signal(signal.SIGTERM, lambda s, f: _shutdown(server, s, f))
     signal.signal(signal.SIGINT, lambda s, f: _shutdown(server, s, f))

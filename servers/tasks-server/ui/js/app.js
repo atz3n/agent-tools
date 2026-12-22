@@ -7,14 +7,22 @@ let currentTaskId = null;
 
 const FILTER_KEYS = { project: 'filter-project', status: 'filter-status', due: 'filter-due' };
 
+const TOKEN_KEY = 'auth-token';
+
 const API = '/';
 
 // ── Helpers ────────────────────────────────────────────
 function api(path, opts = {}) {
+  const headers = { 'Content-Type': 'application/json', ...opts.headers };
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (token) headers['Authorization'] = 'Bearer ' + token;
   return fetch(API + path, {
-    headers: { 'Content-Type': 'application/json', ...opts.headers },
     ...opts,
-  }).then(r => r.json().then(d => ({ status: r.status, data: d })));
+    headers,
+  }).then(async r => {
+    const text = await r.text();
+    return { status: r.status, data: text ? JSON.parse(text) : null };
+  });
 }
 
 function statusBadge(s) {
@@ -71,6 +79,11 @@ async function loadData() {
       api('tasks'),
       api('projects'),
     ]);
+    if (tasksRes.status === 401 || projRes.status === 401) {
+      toast('Authentication required', true);
+      openTokenModal();
+      return;
+    }
     allTasks = tasksRes.data.tasks || [];
     projects = projRes.data.projects || [];
   } catch (e) {
@@ -600,10 +613,117 @@ async function deleteTask(id) {
   );
 }
 
+// ── Auth token & admin panel ───────────────────────────
+function openTokenModal() {
+  document.getElementById('token-input').value = localStorage.getItem(TOKEN_KEY) || '';
+  document.getElementById('minted-group').style.display = 'none';
+  document.getElementById('minted-token').textContent = '';
+  document.getElementById('token-overlay').classList.add('open');
+  refreshAdminTokens();
+}
+
+function closeTokenModal(event) {
+  if (event && event.target !== event.currentTarget) return;
+  document.getElementById('token-overlay').classList.remove('open');
+}
+
+function doneToken() {
+  const value = document.getElementById('token-input').value.trim();
+  const changed = value !== (localStorage.getItem(TOKEN_KEY) || '');
+  if (value) localStorage.setItem(TOKEN_KEY, value);
+  else localStorage.removeItem(TOKEN_KEY);
+  closeTokenModal();
+  if (changed) {
+    loadData();
+    refreshAdminTokens();
+  }
+}
+
+async function refreshAdminTokens() {
+  const section = document.getElementById('admin-section');
+  if (!localStorage.getItem(TOKEN_KEY)) { section.style.display = 'none'; return; }
+  let res;
+  try { res = await api('admin/tokens'); } catch { section.style.display = 'none'; return; }
+  if (res.status !== 200) { section.style.display = 'none'; return; }
+  section.style.display = 'block';
+  document.getElementById('admin-token-list').innerHTML = (res.data.tokens || []).map(t => `
+    <div class="token-row">
+      <span style="flex:1">${escapeAttr(t.name)} <span style="color:var(--text-secondary)">(${t.projects.map(escapeAttr).join(', ')})</span></span>
+      ${t.recoverable ? `
+      <span class="token-value" id="token-value-${t.id}">••••••</span>
+      <button class="btn btn-sm" id="reveal-btn-${t.id}" onclick="revealToken('${t.id}')">Reveal</button>
+      <button class="btn btn-sm" id="copy-btn-${t.id}" style="display:none" onclick="copyToken('${t.id}')">Copy</button>` : `
+      <span class="token-unrecoverable">unrecoverable — revoke &amp; re-mint to recover</span>`}
+      <button class="btn btn-sm btn-danger" onclick="revokeToken('${t.id}', '${escapeAttr(t.name).replace(/'/g, "\\'")}')">Revoke</button>
+    </div>
+  `).join('') || '<p style="color:var(--text-secondary)">No agent tokens yet.</p>';
+}
+
+const revealedTokens = {};
+
+async function revealToken(id) {
+  const valueEl = document.getElementById('token-value-' + id);
+  const btn = document.getElementById('reveal-btn-' + id);
+  const copyBtn = document.getElementById('copy-btn-' + id);
+  if (id in revealedTokens) {
+    delete revealedTokens[id];
+    valueEl.textContent = '••••••';
+    valueEl.classList.remove('revealed');
+    btn.textContent = 'Reveal';
+    copyBtn.style.display = 'none';
+    return;
+  }
+  let res;
+  try { res = await api('admin/tokens/' + id + '/token'); }
+  catch { toast('Reveal failed', true); return; }
+  if (res.status !== 200) { toast((res.data && res.data.error) || 'Reveal failed', true); return; }
+  revealedTokens[id] = res.data.token;
+  valueEl.textContent = res.data.token;
+  valueEl.classList.add('revealed');
+  btn.textContent = 'Hide';
+  copyBtn.style.display = '';
+}
+
+function copyToken(id) {
+  navigator.clipboard.writeText(revealedTokens[id]).then(() => toast('Copied'));
+}
+
+async function mintToken() {
+  const name = document.getElementById('mint-name').value.trim();
+  const projects = document.getElementById('mint-projects').value.split(',').map(s => s.trim()).filter(Boolean);
+  const res = await api('admin/tokens', { method: 'POST', body: JSON.stringify({ name, projects }) });
+  if (res.status === 201) {
+    document.getElementById('minted-token').textContent = res.data.token;
+    document.getElementById('minted-group').style.display = 'block';
+    document.getElementById('mint-name').value = '';
+    document.getElementById('mint-projects').value = '';
+    toast('Token minted — copy it now, it is shown only once');
+    refreshAdminTokens();
+  } else {
+    toast(res.data.error || 'Mint failed', true);
+  }
+}
+
+function copyMinted() {
+  navigator.clipboard.writeText(document.getElementById('minted-token').textContent)
+    .then(() => toast('Copied'))
+    .catch(() => toast('Copy failed', true));
+}
+
+function revokeToken(id, name) {
+  showConfirm('Revoke Token?', `Token "${name}" stops working immediately.`, async () => {
+    const res = await api('admin/tokens/' + id, { method: 'DELETE' });
+    if (res.status === 204) toast('Token revoked');
+    else toast('Revoke failed', true);
+    refreshAdminTokens();
+  });
+}
+
 // ── Keyboard shortcuts ─────────────────────────────────
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if (document.getElementById('confirm-overlay').classList.contains('open')) closeConfirm();
+    else if (document.getElementById('token-overlay').classList.contains('open')) closeTokenModal();
     else if (document.getElementById('create-project-overlay').classList.contains('open')) closeCreateProjectModal();
     else if (document.getElementById('view-overlay').classList.contains('open')) closeViewModal();
     else if (document.getElementById('detail-overlay').classList.contains('open')) closeDetail();
