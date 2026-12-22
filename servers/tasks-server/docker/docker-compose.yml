@@ -15,5 +15,8 @@ services:
     environment:
       - PORT=8088
       - TASKS_DIR=/data/tasks/
+      - ADMIN_TOKEN=${ADMIN_TOKEN:-}
+      - TOKEN_ENC_KEY=${TOKEN_ENC_KEY:-}
     volumes:
       - ./../data:/data/tasks/
+      - ./../data-auth:/data/auth

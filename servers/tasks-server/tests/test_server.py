@@ -8,6 +8,7 @@ import io
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -17,7 +18,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tasks_server import config, storage, whitelist
+from tasks_server import auth, config, storage, whitelist
 from tasks_server.server import ProxyHandler, _log, _shutdown
 
 
@@ -1821,6 +1822,17 @@ class TestUiEscaping(unittest.TestCase):
 class TestStaticQueryStringHandling(unittest.TestCase):
     """GET must open the query-stripped file, mirroring HEAD."""
 
+    def test_static_assets_send_no_cache_header(self) -> None:
+        handler = cast(Any, _make_handler())
+        handler.path = "/css/styles.css"
+        headers: dict = {}
+        handler.send_response = lambda s: None
+        handler.send_header = lambda k, v: headers.update({k: v})
+        handler.end_headers = lambda: None
+        handler.wfile.write = lambda data: None
+        handler._proxy("GET")
+        self.assertEqual(headers.get("Cache-Control"), "no-cache")
+
     def _get_status(self, path: str) -> int:
         handler = cast(Any, _make_handler())
         handler.path = path
@@ -1988,5 +2000,517 @@ class TestDueDateCalendar(unittest.TestCase):
         self.assertEqual(body['task']['due_date'], '2028-02-29')
 
 
+class AuthHttpTestCase(unittest.TestCase):
+    """Base: auth-enabled server face over an isolated store and tasks dir."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        self._orig_tasks_dir = config.TASKS_DIR
+        self._orig_admin_token = config.ADMIN_TOKEN
+        self._orig_tokens_file = config.TOKENS_FILE
+        config.TASKS_DIR = self.tmpdir
+        config.init_tasks_dir(self.tmpdir)
+        config.ADMIN_TOKEN = 'admin-secret'
+        config.TOKENS_FILE = os.path.join(self.tmpdir, 'tokens.json')
+        self._orig_enc_key = config.TOKEN_ENC_KEY
+        config.TOKEN_ENC_KEY = ''
+
+    def tearDown(self) -> None:
+        config.TASKS_DIR = self._orig_tasks_dir
+        config.ADMIN_TOKEN = self._orig_admin_token
+        config.TOKENS_FILE = self._orig_tokens_file
+        config.TOKEN_ENC_KEY = self._orig_enc_key
+        import shutil
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _bearer(self, projects: list[str], name: str = 'tok') -> str:
+        result = auth.mint_token(name, projects)
+        assert result is not None
+        return result[1]
+
+    def _assert_header_only(self, handler: Any) -> None:
+        for write in handler.wfile.write.call_args_list:
+            with self.assertRaises(ValueError):
+                json.loads(write[0][0])
+
+    def _call(self, method: str, path: str, bearer: str | None = None,
+              body: dict | None = None, admin: bool = False,
+              raw_auth: str | None = None) -> tuple[ProxyHandler, int, Any]:
+        handler = cast(Any, _make_handler())
+        handler.path = path
+        statuses: list[int] = []
+
+        def _send_response(code: int, message: str | None = None) -> None:
+            statuses.append(code)
+            handler._headers_buffer = []
+
+        handler.send_response = _send_response
+        if raw_auth is not None:
+            handler.headers['Authorization'] = raw_auth
+        elif admin:
+            handler.headers['Authorization'] = 'Bearer admin-secret'
+        elif bearer is not None:
+            handler.headers['Authorization'] = f'Bearer {bearer}'
+        if body is not None:
+            payload = json.dumps(body).encode()
+            handler.rfile = io.BytesIO(payload)
+            del handler.headers['Content-Length']  # Message.__setitem__ appends, not replaces
+            handler.headers['Content-Length'] = str(len(payload))
+        handler._proxy(method)
+        writes = cast(MagicMock, handler.wfile).write.call_args_list
+        parsed: Any = None
+        for write in writes:
+            try:
+                parsed = json.loads(write[0][0])
+            except (TypeError, ValueError):
+                continue
+        status = statuses[-1] if statuses else -1
+        return handler, status, parsed
+
+
+class TestAuthGate(AuthHttpTestCase):
+    """The single gate in _proxy: 401 face and static exemption."""
+
+    def test_data_route_without_token_401(self) -> None:
+        _, status, body = self._call('GET', '/tasks')
+        self.assertEqual(status, 401)
+        self.assertEqual(body, {'error': 'unauthorized'})
+
+    def test_wrong_token_same_401_body(self) -> None:
+        _, status, body = self._call('GET', '/tasks', bearer='guess-me-not')
+        self.assertEqual(status, 401)
+        self.assertEqual(body, {'error': 'unauthorized'})
+
+    def test_valid_token_passes(self) -> None:
+        _, status, body = self._call('GET', '/tasks', bearer=self._bearer(['*']))
+        self.assertEqual(status, 200)
+        self.assertEqual(body['tasks'], [])
+
+    def test_admin_token_is_wildcard_on_data_face(self) -> None:
+        storage.create_task(title='Any', project='whatever')
+        _, status, body = self._call('GET', '/tasks', admin=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(body['count'], 1)
+
+    def test_agent_token_never_reaches_admin(self) -> None:
+        _, status, _ = self._call('GET', '/admin/tokens', bearer=self._bearer(['*'], name='ag'))
+        self.assertEqual(status, 401)
+
+    def test_static_assets_exempt(self) -> None:
+        for path in ('/ui', '/css/styles.css', '/js/app.js'):
+            _, status, _ = self._call('GET', path)
+            self.assertEqual(status, 200, path)
+
+    def test_open_mode_admin_not_found(self) -> None:
+        config.ADMIN_TOKEN = ''
+        _, status, _ = self._call('GET', '/admin/tokens')
+        self.assertEqual(status, 404)
+
+    def test_open_mode_data_stays_open(self) -> None:
+        config.ADMIN_TOKEN = ''
+        _, status, _ = self._call('GET', '/tasks')
+        self.assertEqual(status, 200)
+
+
+class TestAdminFace(AuthHttpTestCase):
+    """GET/POST/DELETE /admin/tokens."""
+
+    def test_list_empty(self) -> None:
+        _, status, body = self._call('GET', '/admin/tokens', admin=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {'tokens': [], 'count': 0})
+
+    def test_wrong_admin_secret_401(self) -> None:
+        _, status, body = self._call('GET', '/admin/tokens', bearer='nope')
+        self.assertEqual(status, 401)
+        self.assertEqual(body, {'error': 'unauthorized'})
+
+    def test_agent_token_on_admin_face_401(self) -> None:
+        _, status, _ = self._call('GET', '/admin/tokens', bearer=self._bearer(['*']))
+        self.assertEqual(status, 401)
+
+    def test_mint_returns_plaintext_once(self) -> None:
+        _, status, body = self._call('POST', '/admin/tokens', admin=True,
+                                     body={'name': 'app-a', 'projects': ['app-a-feedback']})
+        self.assertEqual(status, 201)
+        self.assertEqual(body['name'], 'app-a')
+        self.assertEqual(body['projects'], ['app-a-feedback'])
+        self.assertEqual(len(body['token']), 43)
+        _, _, listing = self._call('GET', '/admin/tokens', admin=True)
+        self.assertNotIn('token', listing['tokens'][0])
+        self.assertEqual(len(listing['tokens'][0]['token_sha256']), 12)
+
+    def test_mint_wildcard_allowed_alone(self) -> None:
+        _, status, _ = self._call('POST', '/admin/tokens', admin=True,
+                                  body={'name': 'omni', 'projects': ['*']})
+        self.assertEqual(status, 201)
+
+    def test_mint_wildcard_mixed_rejected(self) -> None:
+        _, status, _ = self._call('POST', '/admin/tokens', admin=True,
+                                  body={'name': 'x', 'projects': ['*', 'a']})
+        self.assertEqual(status, 400)
+
+    def test_mint_validation(self) -> None:
+        for bad in ({}, {'name': ' '}, {'name': 'a'}, {'name': 'a', 'projects': []},
+                    {'name': 'a', 'projects': 'p'}, {'name': 'a', 'projects': [1]},
+                    {'name': 'a', 'projects': ['../etc']}, {'name': 'a', 'projects': ['ok', '../etc']},
+                    {'name': 'bad name!', 'projects': ['ok']}, {'name': '../etc', 'projects': ['ok']},
+                    {'name': '.hidden', 'projects': ['ok']}):
+            _, status, _ = self._call('POST', '/admin/tokens', admin=True, body=bad)
+            self.assertEqual(status, 400, bad)
+
+    def test_mint_duplicate_name_400(self) -> None:
+        body = {'name': 'dup', 'projects': ['p']}
+        self._call('POST', '/admin/tokens', admin=True, body=body)
+        _, status, parsed = self._call('POST', '/admin/tokens', admin=True, body=body)
+        self.assertEqual(status, 400)
+        self.assertIn('already exists', parsed['error'])
+
+    def test_revoke_204_then_404(self) -> None:
+        _, status, minted = self._call('POST', '/admin/tokens', admin=True,
+                                       body={'name': 'gone', 'projects': ['p']})
+        self.assertEqual(status, 201)
+        _, status, _ = self._call('DELETE', f"/admin/tokens/{minted['id']}", admin=True)
+        self.assertEqual(status, 204)
+        _, status, _ = self._call('DELETE', f"/admin/tokens/{minted['id']}", admin=True)
+        self.assertEqual(status, 404)
+
+    def test_revoke_live_without_restart(self) -> None:
+        _, _, minted = self._call('POST', '/admin/tokens', admin=True,
+                                  body={'name': 'live', 'projects': ['p']})
+        bearer = minted['token']
+        self.assertEqual(self._call('GET', '/tasks', bearer=bearer)[1], 200)
+        self._call('DELETE', f"/admin/tokens/{minted['id']}", admin=True)
+        self.assertEqual(self._call('GET', '/tasks', bearer=bearer)[1], 401)
+
+    def test_mint_store_write_failure_500(self) -> None:
+        blocker = os.path.join(self.tmpdir, 'blocked')
+        with open(blocker, 'w') as f:
+            f.write('')
+        config.TOKENS_FILE = os.path.join(blocker, 'tokens.json')  # parent is a file
+        _, status, body = self._call('POST', '/admin/tokens', admin=True,
+                                     body={'name': 'x', 'projects': ['p']})
+        self.assertEqual(status, 500)
+        self.assertEqual(body, {'error': 'could not write token store'})
+
+    def test_revoke_store_write_failure_500_keeps_tokens(self) -> None:
+        _, _, minted = self._call('POST', '/admin/tokens', admin=True,
+                                  body={'name': 'stuck', 'projects': ['p']})
+        os.remove(config.TOKENS_FILE)
+        os.mkdir(config.TOKENS_FILE)  # atomic rename onto a directory fails
+        _, status, body = self._call('DELETE', f"/admin/tokens/{minted['id']}", admin=True)
+        self.assertEqual(status, 500)
+        self.assertEqual(body, {'error': 'could not write token store'})
+        _, status, listing = self._call('GET', '/admin/tokens', admin=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(listing['count'], 1)
+
+    def test_lowercase_scheme_rejected_at_gate(self) -> None:
+        _, status, _ = self._call('GET', '/admin/tokens', raw_auth='bearer admin-secret')
+        self.assertEqual(status, 401)
+
+    def test_patch_delete_tokens_collection_404(self) -> None:
+        for method in ('PATCH', 'DELETE'):
+            _, status, _ = self._call(method, '/admin/tokens', admin=True, body={})
+            self.assertEqual(status, 404, method)
+
+    def test_put_admin_405(self) -> None:
+        _, status, _ = self._call('PUT', '/admin/tokens', admin=True)
+        self.assertEqual(status, 405)
+
+    def test_head_admin_mirrors_get(self) -> None:
+        handler, status, _ = self._call('HEAD', '/admin/tokens', admin=True)
+        self.assertEqual(status, 200)
+        self._assert_header_only(handler)
+
+    def test_head_admin_without_admin_401(self) -> None:
+        _, status, _ = self._call('HEAD', '/admin/tokens')
+        self.assertEqual(status, 401)
+
+
+class TestScopedDataFace(AuthHttpTestCase):
+    """Project scopes on the data face (AC-5/6/7)."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        storage.create_task(title='Secret', project='alpha')
+        storage.create_task(title='Mine', project='beta')
+        self.bearer = self._bearer(['beta'])
+
+    def test_get_task_out_of_scope_403(self) -> None:
+        _, status, _ = self._call('GET', '/tasks/1', bearer=self.bearer)
+        self.assertEqual(status, 403)
+
+    def test_get_task_in_scope_200(self) -> None:
+        _, status, body = self._call('GET', '/tasks/2', bearer=self.bearer)
+        self.assertEqual(status, 200)
+        self.assertEqual(body['task']['title'], 'Mine')
+
+    def test_project_filter_out_of_scope_403(self) -> None:
+        _, status, _ = self._call('GET', '/tasks?project=alpha', bearer=self.bearer)
+        self.assertEqual(status, 403)
+
+    def test_unfiltered_list_returns_only_in_scope(self) -> None:
+        _, status, body = self._call('GET', '/tasks', bearer=self.bearer)
+        self.assertEqual(status, 200)
+        self.assertEqual([t['title'] for t in body['tasks']], ['Mine'])
+
+    def test_projects_list_filtered(self) -> None:
+        _, status, body = self._call('GET', '/projects', bearer=self.bearer)
+        self.assertEqual(body['projects'], ['beta'])
+
+    def test_create_out_of_scope_403(self) -> None:
+        _, status, _ = self._call('POST', '/tasks', bearer=self.bearer,
+                                  body={'title': 'x', 'project': 'alpha'})
+        self.assertEqual(status, 403)
+        _, status, _ = self._call('POST', '/tasks', bearer=self.bearer,
+                                  body={'title': 'x'})  # default project
+        self.assertEqual(status, 403)
+
+    def test_create_in_scope_201(self) -> None:
+        _, status, _ = self._call('POST', '/tasks', bearer=self.bearer,
+                                  body={'title': 'x', 'project': 'beta'})
+        self.assertEqual(status, 201)
+
+    def test_patch_move_within_scope_ok(self) -> None:
+        wide = self._bearer(['alpha', 'beta'], name='wide')
+        _, status, body = self._call('PATCH', '/tasks/1', bearer=wide,
+                                     body={'project': 'beta'})
+        self.assertEqual(status, 200)
+        self.assertEqual(body['task']['project'], 'beta')
+
+    def test_patch_move_out_of_scope_403_and_untouched(self) -> None:
+        source = self._bearer(['alpha'], name='src')
+        _, status, _ = self._call('PATCH', '/tasks/1', bearer=source,
+                                  body={'project': 'gamma'})
+        self.assertEqual(status, 403)
+        self.assertEqual(cast(dict, storage.get_task(1))['project'], 'alpha')
+
+    def test_delete_out_of_scope_403_task_remains(self) -> None:
+        _, status, _ = self._call('DELETE', '/tasks/1', bearer=self.bearer)
+        self.assertEqual(status, 403)
+        self.assertIsNotNone(storage.get_task(1))
+
+    def test_delete_in_scope_200(self) -> None:
+        _, status, _ = self._call('DELETE', '/tasks/2', bearer=self.bearer)
+        self.assertEqual(status, 200)
+
+    def test_create_project_out_of_scope_403(self) -> None:
+        _, status, _ = self._call('POST', '/projects', bearer=self.bearer,
+                                  body={'name': 'alpha'})
+        self.assertEqual(status, 403)
+
+    def test_wildcard_token_sees_everything(self) -> None:
+        wide = self._bearer(['*'], name='omni')
+        _, status, body = self._call('GET', '/tasks', bearer=wide)
+        self.assertEqual(status, 200)
+        self.assertEqual(body['count'], 2)
+        _, status, _ = self._call('DELETE', '/tasks/1', bearer=wide)
+        self.assertEqual(status, 200)
+
+    def test_head_mirrors_scope(self) -> None:
+        handler, status, _ = self._call('HEAD', '/tasks?project=alpha', bearer=self.bearer)
+        self.assertEqual(status, 403)
+        self._assert_header_only(handler)
+        _, status, _ = self._call('HEAD', '/tasks/1', bearer=self.bearer)
+        self.assertEqual(status, 403)
+        _, status, _ = self._call('HEAD', '/tasks/2', bearer=self.bearer)
+        self.assertEqual(status, 200)
+
+    def test_head_without_token_401(self) -> None:
+        _, status, _ = self._call('HEAD', '/tasks')
+        self.assertEqual(status, 401)
+
+
+class TestWhitelistAdminPaths(unittest.TestCase):
+    def test_admin_paths_only_when_auth_enabled(self) -> None:
+        self.assertFalse(whitelist.is_allowed_endpoint('/admin/tokens'))
+        self.assertTrue(whitelist.is_allowed_endpoint('/admin/tokens', auth_enabled=True))
+        self.assertTrue(whitelist.is_allowed_endpoint('/admin/tokens/deadbeef', auth_enabled=True))
+        self.assertTrue(whitelist.is_allowed_endpoint('/admin/tokens/deadbeef/token', auth_enabled=True))
+        self.assertFalse(whitelist.is_allowed_endpoint('/admin/tokens/deadbeef/token'))
+        self.assertFalse(whitelist.is_allowed_endpoint('/admin/other', auth_enabled=True))
+        self.assertFalse(whitelist.is_allowed_endpoint('/admin/tokens/../tasks', auth_enabled=True))
+
+
+class TestAuthStartupLog(unittest.TestCase):
+    def _capture(self) -> _LogCapture:
+        capture = _LogCapture()
+        config.logger.addHandler(capture)
+        self.addCleanup(config.logger.removeHandler, capture)
+        return capture
+
+    def test_warning_when_auth_disabled(self) -> None:
+        capture = self._capture()
+        with patch.object(config, 'ADMIN_TOKEN', ''):
+            config.log_auth_state()
+        self.assertTrue(any('AUTH DISABLED' in r.getMessage() and r.levelno == logging.WARNING
+                            for r in capture.records))
+
+    def test_no_warning_when_auth_enabled(self) -> None:
+        capture = self._capture()
+        with patch.object(config, 'ADMIN_TOKEN', 's3cret'):
+            config.log_auth_state()
+        self.assertFalse(any('AUTH DISABLED' in r.getMessage() for r in capture.records))
+
+
 if __name__ == '__main__':
     unittest.main()
+
+
+class TestTokenSealing(unittest.TestCase):
+    """Store v2 sealing and reveal_token (R1)."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmpdir, True)
+        self.addCleanup(setattr, config, 'TOKENS_FILE', config.TOKENS_FILE)
+        self.addCleanup(setattr, config, 'ADMIN_TOKEN', config.ADMIN_TOKEN)
+        self.addCleanup(setattr, config, 'TOKEN_ENC_KEY', config.TOKEN_ENC_KEY)
+        config.TOKENS_FILE = os.path.join(self.tmpdir, 'tokens.json')
+        config.ADMIN_TOKEN = 'admin-secret'
+        config.TOKEN_ENC_KEY = ''
+
+    def _mint(self) -> str:
+        result = auth.mint_token('app-a', ['p'])
+        assert result is not None
+        return result[1]
+
+    def _raw_store(self) -> str:
+        with open(config.TOKENS_FILE) as f:
+            return f.read()
+
+    def test_mint_seals_and_store_holds_no_plaintext(self) -> None:
+        plaintext = self._mint()
+        raw = self._raw_store()
+        self.assertIn('"version": 2', raw)
+        self.assertIn('kdf_salt', raw)
+        self.assertNotIn(plaintext, raw)
+        record = json.loads(raw)['tokens'][0]
+        self.assertEqual(record['sealed_by'], 'admin')
+        self.assertTrue(record['sealed'])
+
+    def test_reveal_roundtrip(self) -> None:
+        plaintext = self._mint()
+        token_id = auth.list_tokens()[0]['id']
+        self.assertEqual(auth.reveal_token(token_id), (True, plaintext))
+
+    def test_enc_key_preferred_and_rotated(self) -> None:
+        config.TOKEN_ENC_KEY = 'enc-secret'
+        plaintext = self._mint()
+        token_id = auth.list_tokens()[0]['id']
+        self.assertEqual(json.loads(self._raw_store())['tokens'][0]['sealed_by'], 'enc')
+        self.assertEqual(auth.reveal_token(token_id), (True, plaintext))
+        config.TOKEN_ENC_KEY = 'rotated'
+        self.assertEqual(auth.reveal_token(token_id), (True, None))
+
+    def test_admin_rotation_breaks_admin_seal(self) -> None:
+        self._mint()
+        token_id = auth.list_tokens()[0]['id']
+        config.ADMIN_TOKEN = 'rotated'
+        self.assertEqual(auth.reveal_token(token_id), (True, None))
+
+    def test_tampered_seal_unrecoverable(self) -> None:
+        self._mint()
+        store = json.loads(self._raw_store())
+        blob = store['tokens'][0]['sealed']
+        store['tokens'][0]['sealed'] = ('A' if blob[-1] != 'A' else 'B') + blob[1:-1] + blob[-1]
+        with open(config.TOKENS_FILE, 'w') as f:
+            json.dump(store, f)
+        token_id = auth.list_tokens()[0]['id']
+        self.assertEqual(auth.reveal_token(token_id)[0], True)
+        self.assertIsNone(auth.reveal_token(token_id)[1])
+
+    def test_seal_swapped_between_records_unrecoverable(self) -> None:
+        self._mint()
+        auth.mint_token("app-b", ["p"])
+        store = json.loads(self._raw_store())
+        store["tokens"][0]["sealed"], store["tokens"][1]["sealed"] = (
+            store["tokens"][1]["sealed"], store["tokens"][0]["sealed"])
+        with open(config.TOKENS_FILE, "w") as f:
+            json.dump(store, f)
+        ids = [t["id"] for t in auth.list_tokens()]
+        self.assertIsNone(auth.reveal_token(ids[0])[1])
+        self.assertIsNone(auth.reveal_token(ids[1])[1])
+
+    def test_open_mode_mints_without_seal(self) -> None:
+        config.ADMIN_TOKEN = ''
+        self._mint()
+        store = json.loads(self._raw_store())
+        self.assertNotIn('sealed', store['tokens'][0])
+        self.assertFalse(auth.list_tokens()[0]['recoverable'])
+        token_id = auth.list_tokens()[0]['id']
+        self.assertEqual(auth.reveal_token(token_id), (True, None))
+
+    def test_pre_v2_store_treated_as_empty(self) -> None:
+        with open(config.TOKENS_FILE, 'w') as f:
+            json.dump({'tokens': [{'id': 'aabb', 'name': 'legacy', 'sha256': 'x' * 64}]}, f)
+        self.assertEqual(auth.list_tokens(), [])
+
+    def test_list_carries_recoverable_flag_and_no_token(self) -> None:
+        self._mint()
+        public = auth.list_tokens()[0]
+        self.assertTrue(public['recoverable'])
+        self.assertNotIn('token', public)
+        self.assertNotIn('sealed', public)
+
+    def test_reveal_unknown_id_not_found(self) -> None:
+        self.assertEqual(auth.reveal_token('ffffffff'), (False, None))
+
+
+class TestRevealRoute(AuthHttpTestCase):
+    """GET /admin/tokens/{id}/token."""
+
+    def _mint_via_http(self) -> tuple[str, str]:
+        _, status, body = self._call('POST', '/admin/tokens', admin=True,
+                                     body={'name': 'rev', 'projects': ['p']})
+        self.assertEqual(status, 201)
+        return body['id'], body['token']
+
+    def test_reveal_200(self) -> None:
+        token_id, plaintext = self._mint_via_http()
+        _, status, body = self._call('GET', f'/admin/tokens/{token_id}/token', admin=True)
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {'token': plaintext})
+
+    def test_reveal_agent_token_401(self) -> None:
+        token_id, _ = self._mint_via_http()
+        _, status, _ = self._call('GET', f'/admin/tokens/{token_id}/token', bearer=self._bearer(['p']))
+        self.assertEqual(status, 401)
+
+    def test_reveal_unknown_404(self) -> None:
+        _, status, _ = self._call('GET', '/admin/tokens/ffffffff/token', admin=True)
+        self.assertEqual(status, 404)
+
+    def test_reveal_unrecoverable_409(self) -> None:
+        token_id, _ = self._mint_via_http()
+        with open(config.TOKENS_FILE) as f:
+            store = json.load(f)
+        del store['tokens'][0]['sealed']
+        with open(config.TOKENS_FILE, 'w') as f:
+            json.dump(store, f)
+        _, status, body = self._call('GET', f'/admin/tokens/{token_id}/token', admin=True)
+        self.assertEqual(status, 409)
+        self.assertIn('not recoverable', body['error'])
+
+    def test_head_mirrors_get_statuses(self) -> None:
+        token_id, _ = self._mint_via_http()
+        handler, status, _ = self._call('HEAD', f'/admin/tokens/{token_id}/token', admin=True)
+        self.assertEqual(status, 200)
+        self._assert_header_only(handler)
+        _, status, _ = self._call('HEAD', '/admin/tokens/ffffffff/token', admin=True)
+        self.assertEqual(status, 404)
+        with open(config.TOKENS_FILE) as f:
+            store = json.load(f)
+        del store['tokens'][0]['sealed']
+        with open(config.TOKENS_FILE, 'w') as f:
+            json.dump(store, f)
+        _, status, _ = self._call('HEAD', f'/admin/tokens/{token_id}/token', admin=True)
+        self.assertEqual(status, 409)
+
+    def test_list_never_carries_plaintext(self) -> None:
+        _, plaintext = self._mint_via_http()
+        _, status, body = self._call('GET', '/admin/tokens', admin=True)
+        self.assertEqual(status, 200)
+        self.assertNotIn(plaintext, json.dumps(body))
+        self.assertTrue(body['tokens'][0]['recoverable'])

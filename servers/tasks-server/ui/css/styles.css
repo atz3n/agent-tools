@@ -642,7 +642,7 @@ select.filter-select:focus { border-color: var(--primary); }
 }
 .toast {
   background: var(--text);
-  color: #fff;
+  color: var(--bg);
   padding: 10px 16px;
   border-radius: var(--radius);
   font-size: 14px;
@@ -692,4 +692,34 @@ select.filter-select:focus { border-color: var(--primary); }
   .view-body { padding: 16px; }
   .filters { flex-direction: column; }
   .search-input { min-width: 0; }
+}
+
+/* ── Token rows (admin panel) ─────────────────────────── */
+.token-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.token-value {
+  font-family: monospace;
+  color: var(--text-secondary);
+}
+
+.token-value.revealed {
+  color: var(--text);
+  user-select: all;
+  flex: 1 1 100%;
+  order: 1;
+  overflow-wrap: anywhere;
+}
+
+.token-unrecoverable {
+  font-size: 0.8em;
+  color: var(--text-secondary);
+  font-style: italic;
 }

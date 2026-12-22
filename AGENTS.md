@@ -8,7 +8,8 @@ The catalog — every service, its port, what it does, and the skills and templa
 
 ## Conventions
 
-- Stdlib-only for servers.
+- Stdlib-only for servers. Sole exception: tasks-server pins `cryptography` for agent-token
+  sealing (user directive 2026-12-22, features/tasks-server-auth.md D1) — declared in its `pyproject.toml`.
 - KISS, DRY, YAGNI — prefer the smallest elegant solution; no speculative abstractions, no unused knobs.
 - The smallest change is chosen by a ladder, top rung first: does it need to exist at all → does
   something here already do it → the stdlib or the platform → a dependency already installed → one
@@ -76,8 +77,9 @@ All five services use a package-based structure (`github_proxy/`, `odoo_proxy/`,
 
 ### Server Implementation
 
-- **Package-based structure**: each proxy is a Python package with `config.py` (configuration and logging), `whitelist.py` (endpoint patterns — for llm-proxy a per-route table: prefix → upstream + method/path whitelist), and `server.py` (HTTP handler), plus per-service modules: odoo-proxy's `session.py`, tasks-server's `storage.py`, thunderbird-proxy's `bridge.py` (the in-memory command queue bridging agent requests to the add-on).
-- **No external dependencies**: all code uses only the Python stdlib.
+- **Package-based structure**: each proxy is a Python package with `config.py` (configuration and logging), `whitelist.py` (endpoint patterns — for llm-proxy a per-route table: prefix → upstream + method/path whitelist), and `server.py` (HTTP handler), plus per-service modules: odoo-proxy's `session.py`, tasks-server's `storage.py` and `auth.py` (hashed token store and project scopes), thunderbird-proxy's `bridge.py` (the in-memory command queue bridging agent requests to the add-on).
+- **No external dependencies**: all code uses only the Python stdlib — except tasks-server's
+  `auth.py` sealing, which uses the pinned `cryptography` (see its `pyproject.toml`).
 - **Endpoint whitelisting**: all services match paths against compiled regexes; a non-matching path returns 404 with a uniform `{"error": "..."}` body, and a whitelisted path reached with a method it does not serve returns 405. Which methods each service implements, and where it deviates from those two defaults (a path/method pair it answers 404 for, a method with no handler at all, CORS preflights), is documented per service in its `README.md`.
 - **Configuration via env vars**: `PORT` and `BIND_HOST` on all five, plus per-service vars listed in each server's `README.md`. Credentials are loaded from `secrets/` files by the Docker scripts and passed as env vars.
 - **Graceful shutdown**: all servers register SIGTERM/SIGINT handlers; the handler dispatches `server.shutdown()` to a short-lived background thread (calling it on the signal handler's own thread deadlocks against `serve_forever()`), and all five run `ThreadingHTTPServer` with `daemon_threads` so concurrent clients never head-of-line-block and in-flight requests can't block shutdown.
@@ -204,7 +206,7 @@ edit.
 
 - The github-proxy PAT is stored as a file in `secrets/` (gitignored) and injected as a Bearer token — agents never see it.
 - The odoo-proxy credentials are stored as files in `secrets/` (gitignored) and injected into backend requests internally — agents never see them.
-- The tasks-server has no secrets; it writes task files to a local volume (`/data/tasks/`).
+- The tasks-server writes task files to a local volume (`/data/tasks/`) and its hashed agent-token store to a second volume (`/data/auth/`). Auth is optional: with `ADMIN_TOKEN` unset the server is open by design and logs an `AUTH DISABLED` warning at startup — internet-facing deployments must set it (operator policy; the server cannot detect a fronting TLS proxy). Agent tokens are 256-bit random strings; the store holds a SHA-256 hash (what authenticates) plus an AESGCM-sealed copy of the plaintext keyed by PBKDF2 over the optional `TOKEN_ENC_KEY` (else `ADMIN_TOKEN`) — a store copy without the seal key yields nothing usable. Plaintext is revealed on demand over `GET /admin/tokens/{id}/token` (admin only, 409 when unrecoverable; the request log records reveals by id). Tokens are minted and revoked over `/admin/tokens*` without a restart; both secrets come from `secrets/` (gitignored) via `run-docker.sh`.
 - The llm-proxy OpenRouter key is stored as a file in `secrets/` (gitignored) and injected into backend requests internally — agent containers configured against the proxy never hold a provider key. The proxy is intentionally unauthenticated by default (localhost-only publish, single-user host, agents you control); pair it with a dedicated openrouter key carrying a small per-key spend limit, and set `LLM_PROXY_TOKEN` before the host is shared or the port is reachable beyond localhost.
 - The thunderbird-proxy's three secrets are stored as files in `secrets/` (gitignored) and are **mandatory**; the add-on's options page holds the add-on token and the response secret (never the agent token). The agent token exposes your mailboxes (read, send as you) to anything that can reach port 8090 — which includes every container on the shared `pia-network`, whatever the publish — so the compose file publishes loopback-only to the host and `ALLOWED_SENDERS` can restrict recipients.
 - All proxies reject non-whitelisted endpoints, minimizing the attack surface.

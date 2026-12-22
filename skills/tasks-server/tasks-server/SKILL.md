@@ -4,7 +4,7 @@ name: tasks-server
 description: Call the tasks server REST API to manage tasks stored as markdown files through the local proxy on port 8088.
 ---
 
-This skill provides instructions for calling the tasks server directly via REST API. The server runs on `localhost:8088` and manages tasks stored as markdown files with YAML frontmatter — no credentials needed.
+This skill provides instructions for calling the tasks server directly via REST API. The server runs on `localhost:8088` and manages tasks stored as markdown files with YAML frontmatter. Auth is optional: an open server needs nothing; an auth-enabled server requires a `Bearer` token scoped to your project(s) — your operator supplies one; the admin secret is never yours to hold.
 
 ## Network Note
 
@@ -18,10 +18,24 @@ else
 fi
 ```
 
+## Authentication
+
+Detect the mode and set up the header once per shell:
+
+```bash
+if [ "$(curl -s -o /dev/null -w '%{http_code}' $PROXY/tasks)" = "401" ]; then
+  AUTH="Authorization: Bearer $TASKS_TOKEN"   # provided by your operator
+else
+  AUTH=""
+fi
+```
+
+Send it on every call: `curl -s "$PROXY/tasks" -H "$AUTH"`. A valid token only reaches the projects in its scope — anything else is **403**; a missing or unknown token is **401**. The web UI's token box (key icon at `/ui`) is the human path for the same header.
+
 ## Verify Proxy is Running
 
 ```bash
-curl -s $PROXY/projects || echo "Proxy not running or not configured"
+curl -s -o /dev/null -w '%{http_code}\n' $PROXY/tasks   # 200 open, 401 auth needed, 000 not running
 ```
 
 ## How to Call the Proxy
@@ -176,6 +190,8 @@ Returns `{"project": "my-project"}` with status 201. Missing or empty `name` ret
 ## Error Responses
 
 - `400` — Missing required fields, invalid JSON
+- `401` — Auth enabled but no/unknown bearer token (get one from your operator)
+- `403` — Valid token, project out of scope (a task move needs both source and destination projects in scope)
 - `404` — Task not found, endpoint not found
 - `405` — HTTP method not allowed
 
