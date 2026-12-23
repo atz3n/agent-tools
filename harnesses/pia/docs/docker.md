@@ -229,16 +229,21 @@ Creation sequence (`start_dind_sibling`, always **before the agent exists**):
 
 A `--docker` agent shares the daemon's namespace, but a container it builds gets
 one of its own — and that one has a route to the service network. The fence is
-one rule in the daemon's `FORWARD` chain:
+two rules in the daemon's `FORWARD` chain, in this order:
 
 ```
-iptables -I FORWARD -d <PIA_NETWORK_SUBNET> -j DROP
+iptables -I FORWARD 1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+iptables -I FORWARD 2 -d <PIA_NETWORK_SUBNET> -j DROP
 ```
 
 Nested traffic crosses that chain; the agent's own traffic does not, because it
 originates in the namespace rather than being forwarded through it. So the agent
 keeps reaching `llm-proxy:8089` while what it builds inside the daemon cannot
-reach anything on `pia-network`. The rule is installed test-then-insert and
+reach anything on `pia-network`. The ACCEPT above the drop is what lets a port
+published on the daemon answer the host: an inbound connection's reply is
+forwarded traffic to the service subnet, and the drop alone would leave the
+publish half-open. A nested container's own first packet to the subnet is NEW,
+so it still meets the drop. The rules are installed test-then-insert and
 prunes any drop left from another subnet, so re-running it — and changing
 `PIA_NETWORK_SUBNET` — leaves exactly one, and it is re-applied whenever a daemon
 is started: after `docker stop`/`start` the namespace is gone and with it every

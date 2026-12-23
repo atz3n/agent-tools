@@ -1026,15 +1026,25 @@ dind_fence_present() {
     docker exec "$1" iptables -C FORWARD -d "$NETWORK_SUBNET" -j DROP > /dev/null 2>&1
 }
 
+dind_reply_path_present() {
+    docker exec "$1" iptables -C FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT > /dev/null 2>&1
+}
+
 install_dind_fence() {
     local dind="$1" dest
+    # The ACCEPT must sit above the DROP: the fence's CIDR match also catches the
+    # replies of inbound connections to a nested container's published port, and
+    # without this exception such a publish never answers. A nested container's
+    # own first packet to the subnet is NEW, so it still meets the DROP.
+    dind_reply_path_present "$dind" ||
+        docker exec "$dind" iptables -I FORWARD 1 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT > /dev/null 2>&1
     dind_fence_present "$dind" ||
-        docker exec "$dind" iptables -I FORWARD -d "$NETWORK_SUBNET" -j DROP > /dev/null 2>&1
+        docker exec "$dind" iptables -I FORWARD 2 -d "$NETWORK_SUBNET" -j DROP > /dev/null 2>&1
     for dest in $(docker exec "$dind" iptables -S FORWARD 2>/dev/null | awk '$1=="-A" && $2=="FORWARD" && $3=="-d" && $5=="-j" && $6=="DROP"{print $4}'); do
         [ "$dest" = "$NETWORK_SUBNET" ] ||
             docker exec "$dind" iptables -D FORWARD -d "$dest" -j DROP > /dev/null 2>&1
     done
-    dind_fence_present "$dind"
+    dind_fence_present "$dind" && dind_reply_path_present "$dind"
 }
 
 apply_dind_fence() {

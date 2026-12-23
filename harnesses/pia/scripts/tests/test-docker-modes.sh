@@ -882,6 +882,51 @@ unset -f install_dind_fence detect_dind_runtime
 eval "$(sed -n '/^install_dind_fence()/,/^}/p' "$AGENTS")"
 eval "$(sed -n '/^detect_dind_runtime()/,/^}/p' "$AGENTS")"
 
+QA_FWD=""
+docker() {
+    local op pos
+    [ "$1" = "exec" ] || return 1
+    shift 2
+    [ "$1" = "iptables" ] || return 1
+    shift
+    op="$1"; shift
+    [ "$1" = "FORWARD" ] || return 1
+    shift
+    case "$op" in
+        -C) grep -qxF -- "-A FORWARD $*" <<< "$QA_FWD" ;;
+        -I) pos=1
+            case "$1" in ''|*[!0-9]*) ;; *) pos="$1"; shift ;; esac
+            QA_FWD="$( { [ "$pos" -gt 1 ] && head -n $((pos - 1)) <<< "$QA_FWD"; printf '%s\n' "-A FORWARD $*"; tail -n +"$pos" <<< "$QA_FWD"; } | grep -v '^$' )" ;;
+        -D) QA_FWD="$(grep -vxF -- "-A FORWARD $*" <<< "$QA_FWD")" ;;
+        -S) [ -n "$QA_FWD" ] && printf '%s\n' "$QA_FWD" ;;
+        *) return 1 ;;
+    esac
+}
+check_fwd() {
+    TOTAL=$((TOTAL + 1))
+    if [ "$QA_FWD" = "$1" ]; then
+        echo -e "  ${GREEN}PASS${NC}: $2"; PASS=$((PASS + 1))
+    else
+        echo -e "  ${RED}FAIL${NC}: $2 (got '$QA_FWD')"; FAIL=$((FAIL + 1))
+    fi
+}
+QA_ACCEPT="-A FORWARD -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+QA_DROP="-A FORWARD -d 10.197.0.0/16 -j DROP"
+NETWORK_SUBNET="10.197.0.0/16"
+eval "$(sed -n '/^dind_reply_path_present()/,/^}/p' "$AGENTS")"
+install_dind_fence pia-fake-dind
+check_fwd "$QA_ACCEPT
+$QA_DROP" "the fence installs its ACCEPT above the DROP so published nested ports answer"
+install_dind_fence pia-fake-dind
+check_fwd "$QA_ACCEPT
+$QA_DROP" "re-installing the fence leaves exactly the two rules in order"
+NETWORK_SUBNET="10.253.0.0/16"
+install_dind_fence pia-fake-dind
+check_fwd "$QA_ACCEPT
+-A FORWARD -d 10.253.0.0/16 -j DROP" "a subnet change prunes the old drop and keeps the ACCEPT on top"
+unset -f docker check_fwd dind_reply_path_present
+NETWORK_SUBNET="10.197.0.0/16"
+
 pia_ps() { printf 'id1\tpia-exp-socket\tUp\nid2\tpia-exp-mount\tUp\nid3\tpia-exp-dind\tUp\nid4\tpia-exp-pipe\tUp\n'; }
 container_run_config() { case "$1" in pia-exp-socket) printf '/x\nyes\nsocket\n' ;; pia-exp-mount) printf '/host/ws\n\ndind-mount\n' ;; pia-exp-pipe) printf '/tmp/a|b\n\ndind-mount\n' ;; *) printf '/host/ws\n\ndind\n' ;; esac; }
 dind_siblings_for() { echo "pia-exp-dind-dind"; }
