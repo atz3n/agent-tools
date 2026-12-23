@@ -4,7 +4,7 @@ Run [Pi Coding Agent](https://pi.dev) instances safely in Docker — and give th
 
 The centerpiece is **`pia`**, a CLI that runs multiple isolated pi agents in parallel, each in its own container with its own workspace and session, with full visibility into where their network requests actually go. Around it sits a set of tiny proxy servers that expose narrow, whitelisted APIs with credentials injected internally — so an agent can open a PR or read a ticket without ever seeing a token — plus the agent skills and templates that tie it all together.
 
-Everything is deliberately minimal: **Python-stdlib-only** servers (no pip installs — the sole exception is tasks-server's pinned `cryptography` for token sealing), each running as a **single Docker container**, each rejecting every endpoint it doesn't explicitly know.
+Everything is deliberately minimal: **Python-stdlib-only** servers (no pip installs), each running as a **single Docker container**, each rejecting every endpoint it doesn't explicitly know.
 
 [Harnesses](#harnesses-harnesses) · [Proxies](#proxies-servers--what-agents-talk-to) · [Skills](#agent-skills-skills) · [Templates](#templates-templates) · [Quick Start](#quick-start) · [Development](#development) · [Security](#security-notes)
 
@@ -39,20 +39,23 @@ Handing an agent a GitHub token or an Odoo login is risky and noisy: the credent
 
 - **Least API surface** — every path outside a small regex whitelist is refused (404/405, uniform `{"error": …}` body). The github-proxy, for example, only speaks PR and review endpoints.
 - **Credentials never leave the container** — PATs and logins live in gitignored `secrets/` files, are injected server-side, and agents authenticate by talking to `localhost`.
-- **Zero dependencies** — stdlib-only Python, so images are tiny, audits are trivial, and nothing rots (one waiver: tasks-server pins `cryptography` to seal agent tokens).
+- **Zero dependencies** — stdlib-only Python, so images are tiny, audits are trivial, and nothing rots.
 - **Agent-ready** — each service ships matching `SKILL.md` files so any agent can learn the API by reading one markdown file and calling it with `curl`.
 
 | Server | Port | What it does |
 |--------|------|--------------|
 | [github-proxy](servers/github-proxy/) | 8086 | Reverse proxy for the GitHub REST API, restricted to pull requests, reviews, review comments, and issues. Injects a PAT as a Bearer token. |
 | [odoo-proxy](servers/odoo-proxy/) | 8087 | Application server over Odoo: manages the login session internally and exposes `/task/data`, `/task/messages`, and `/task/message` for project tasks. |
-| [tasks-server](servers/tasks-server/) | 8088 | REST API + zero-dependency web UI for tasks stored as markdown files with YAML frontmatter, organized per project with auto-incrementing IDs. Optional Bearer-token auth with per-token project scopes; agent tokens minted/revoked over HTTP, no restart, recoverable via an admin-only reveal route. |
 | [llm-proxy](servers/llm-proxy/) | 8089 | Credential-injecting reverse proxy for LLM inference. One host:port, one path prefix per provider — `/openrouter` → openrouter.ai, `/mlx-serve` → a local OpenAI-compatible server — per-route endpoint whitelist, optional model allowlist, unbuffered SSE passthrough. |
 | [thunderbird-proxy](servers/thunderbird-proxy/) | 8090 | Mail for agents. REST calls become commands from a closed set, executed by a bundled Thunderbird add-on that long-polls the proxy (an add-on can't be called over HTTP, so the bridge dials out) — read, search, flag, move, delete, draft, and send through your Thunderbird identity, attachment manifests, raw-byte downloads, and attach-on-send/draft, plus folder create/rename/delete. |
 
 Each server's README carries its endpoints, setup, secrets and configuration. The
 routing diagram — request path, port, upstream for every service — is in
 [AGENTS.md](AGENTS.md), "Architecture".
+
+The former **tasks-server** (port 8088) graduated to its own project:
+[github.com/atz3n/tasks-server](https://github.com/atz3n/tasks-server). The
+`tasks-server` skill below still documents its API.
 
 ## Agent Skills (`skills/`)
 
@@ -90,7 +93,7 @@ pia run myproject -m /path/to/repo
 
 The `localhost` URLs are the host's face. A container — every `pia` agent — reaches
 the same services by name on the shared `pia-network`: `http://gh-proxy:8086`,
-`http://odoo-proxy:8087`, `http://tasks-server:8088`, `http://llm-proxy:8089`,
+`http://odoo-proxy:8087`, `http://llm-proxy:8089`,
 `http://thunderbird-proxy:8090`.
 
 ```bash
@@ -101,11 +104,6 @@ pia init
 #   echo "ghp_..." > secrets/github-personal-access-token.txt
 cd servers/github-proxy && ./scripts/build-docker.sh && ./scripts/run-docker.sh
 curl -s http://localhost:8086/user
-
-# tasks-server — open by default (UI included); auth is opt-in:
-#   python3 -c "import secrets; print(secrets.token_urlsafe(32))" > secrets/admin-token.txt
-cd servers/tasks-server && ./scripts/build-docker.sh && ./scripts/run-docker.sh
-open http://localhost:8088/ui
 
 # llm-proxy — OpenRouter key optional (only the /openrouter route needs it):
 #   echo "sk-or-..." > secrets/openrouter-api-key.txt
