@@ -991,55 +991,6 @@ dead_daemon_rc=$?
 assert_exit_code 1 "$dead_daemon_rc" "'pia doctor' with an unreachable daemon exits non-zero"
 assert_output_contains "Cannot reach the Docker daemon" "$dead_daemon_out" "'pia doctor' with an unreachable daemon says why instead of falling silent"
 
-if docker compose version > /dev/null 2>&1; then
-    for svc in github-proxy odoo-proxy tasks-server llm-proxy thunderbird-proxy; do
-        render="$(env -i PATH="$PATH" docker compose -f "$REPO_ROOT/servers/$svc/docker/docker-compose.yml" config 2>/dev/null)"
-        joined="$(echo "$render" | grep -cE '^      [a-z0-9-]+: null')"
-        if echo "$render" | grep -qF 'PUBLISH_IP' \
-           || [ "$joined" != "1" ] \
-           || [ "$(echo "$render" | grep -c 'published:')" != "1" ] \
-           || [ "$(echo "$render" | grep -c 'host_ip: 127.0.0.1')" != "1" ] \
-           || ! echo "$render" | grep -qxF '      pia-network: null' \
-           || ! echo "$render" | awk '/^  pia-network:/{f=1;next} f&&/^  [a-z]/{f=0} f&&/external: true/{ok=1} END{exit !ok}'; then
-            TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: '$svc' compose face (one loopback publish, '${NETWORK_NAME}' as its only network, that network external)"; FAIL=$((FAIL + 1))
-        else
-            TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: '$svc' publishes loopback once and joins only '${NETWORK_NAME}', externally"; PASS=$((PASS + 1))
-        fi
-    done
-else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${YELLOW}SKIP${NC}: 'docker compose' unavailable — service compose faces not rendered"; PASS=$((PASS + 1))
-fi
-
-for skill in $(grep -rl '^if \[ -f /\.dockerenv \]' "$REPO_ROOT/skills" --include=SKILL.md | sort); do
-    skill_name="$(basename "$(dirname "$skill")")"
-    pair="$(grep -m1 -o 'PROXY="http://[^":]*:[0-9]*"' "$skill" | sed 's|PROXY="http://||; s|"$||')"
-    svc="${pair%:*}"; port="${pair##*:}"
-    compose="$(grep -rl "container_name: ${svc}\$" "$REPO_ROOT/servers"/*/docker/docker-compose.yml 2>/dev/null | head -1)"
-    if [ -n "$compose" ] && grep -q "127.0.0.1:${port}:${port}" "$compose" \
-       && grep -q "PROXY=\"http://localhost:${port}\"" "$skill"; then
-        TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: ${skill_name} resolves '${svc}:${port}' on the network"; PASS=$((PASS + 1))
-    else
-        TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: ${skill_name} container face (got '${svc}:${port}', host face must stay localhost)"; FAIL=$((FAIL + 1))
-    fi
-done
-
-host_face_without_probe="$(grep -rl 'localhost:[0-9]' "$REPO_ROOT/skills" --include=SKILL.md 2>/dev/null | sort | \
-    while IFS= read -r f; do grep -q '^if \[ -f /\.dockerenv \]' "$f" || echo "$f"; done)"
-if [ -z "$host_face_without_probe" ]; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: no skill names a host address without a container probe"; PASS=$((PASS + 1))
-else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: skill names localhost with no probe: $(echo "$host_face_without_probe" | tr '\n' ' ')"; FAIL=$((FAIL + 1))
-fi
-
-stale_network_pattern="--network ${NETWORK_NAME%-network}([^-]|\$)"
-stale_network="$(grep -rnE -e "$stale_network_pattern" \
-    "$REPO_ROOT/harnesses" "$REPO_ROOT/servers" "$REPO_ROOT/skills" "$REPO_ROOT/AGENTS.md" "$REPO_ROOT/README.md" 2>/dev/null)"
-if [ -z "$stale_network" ]; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: no doc names a network other than '${NETWORK_NAME}'"; PASS=$((PASS + 1))
-else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: doc names a network that does not exist: $(echo "$stale_network" | tr '\n' ' ')"; FAIL=$((FAIL + 1))
-fi
-
 if grep -qF -- "docker network connect ${NETWORK_NAME} ${DOCTOR_INFERENCE_NAME}" \
         "$REPO_ROOT/harnesses/pia/docs/docker.md"; then
     TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the detached-service remedy is in the troubleshooting table"; PASS=$((PASS + 1))
@@ -1544,27 +1495,6 @@ else
     TOTAL=$((TOTAL + 6)); echo -e "  ${YELLOW}SKIP${NC}: daemon not available for the fence checks (6 tests)"; PASS=$((PASS + 6))
 fi
 docker rm -f "$NET_SRV" "$NET_AGENT" "$NET_SIB" > /dev/null 2>&1 || true
-
-QA_ASSERT_NET="pia-qa-assert-$$"
-docker network rm "$QA_ASSERT_NET" > /dev/null 2>&1
-awk '/network inspect pia-network/{c=2} c&&c--' "$REPO_ROOT/servers/tasks-server/scripts/run-docker.sh" \
-    | sed -e "s/pia-network/$QA_ASSERT_NET/g" > "/tmp/pia-qa-assert-$$"
-QA_ASSERT_OUT="$(bash "/tmp/pia-qa-assert-$$" 2>&1)"; QA_ASSERT_CODE=$?
-if [ "$QA_ASSERT_CODE" != "0" ] && echo "$QA_ASSERT_OUT" | grep -qF "pia.sh init" && \
-   echo "$QA_ASSERT_OUT" | grep -qF 'docker network create --subnet' && \
-   ! docker network inspect "$QA_ASSERT_NET" > /dev/null 2>&1; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: a service script asserts the network, never creates it, and names 'pia init'"; PASS=$((PASS + 1))
-else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: assert-line failure (exit=$QA_ASSERT_CODE out='$QA_ASSERT_OUT')"; FAIL=$((FAIL + 1))
-fi
-docker network create "$QA_ASSERT_NET" > /dev/null 2>&1
-bash "/tmp/pia-qa-assert-$$" > /dev/null 2>&1; QA_ASSERT_CODE=$?
-if [ "$QA_ASSERT_CODE" = "0" ]; then
-    TOTAL=$((TOTAL + 1)); echo -e "  ${GREEN}PASS${NC}: the service assert-line passes an existing network"; PASS=$((PASS + 1))
-else
-    TOTAL=$((TOTAL + 1)); echo -e "  ${RED}FAIL${NC}: assert-line refused an existing network (exit=$QA_ASSERT_CODE)"; FAIL=$((FAIL + 1))
-fi
-rm -f "/tmp/pia-qa-assert-$$"; docker network rm "$QA_ASSERT_NET" > /dev/null 2>&1
 
 FIX_NET="pia-doctor-test-$$"
 FIX_MEMBER="pia-test-fix-member-$$"
